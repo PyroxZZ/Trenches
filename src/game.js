@@ -16,7 +16,7 @@ import { Input } from './input.js';
 import { UI } from './ui.js';
 import { AIPlayer } from './ai.js';
 import { findPath } from './path.js';
-import { renderDugout, renderPost, dugoutPoints } from './art.js';
+import { renderDugout, renderBunker, renderPost, dugoutPoints } from './art.js';
 
 const STEP = 1 / 60;
 const DG = 4; // danger map bucket size in cells
@@ -55,7 +55,7 @@ export class Game {
     this.shells = [];
     this.capture = [0, 0];          // seconds the enemy has held each side's HQ
     this.winner = -1;
-    this.cam = { x: WORLD_W * 0.33, y: WORLD_H * 0.5, zoom: 2 };
+    this.cam = { x: WORLD_W * 0.18, y: WORLD_H * 0.5, zoom: 2 };
     this.minZoom = 0.5; this.maxZoom = 6;
     this.tool = 'trench';
     this.selected = null;
@@ -86,39 +86,21 @@ export class Game {
   // ---------------------------------------------------------------- setup
   frontX(team) { return Math.round(GW * (team === 0 ? NML_START - 0.03 : NML_END + 0.03)); }
 
+  // The field starts empty: each side has only a small supply bunker at its rear edge, where
+  // the men and supplies come in. Everything else is dug during the game.
+  bunkerPos(team) { return [team === 0 ? 16 : GW - 17, GH >> 1]; }
+
   setupSides() {
     const w = this.world;
     for (const team of [0, 1]) {
-      const fx = this.frontX(team), d = fwdX(team);
-      // Front line: a fire trench with traverses (a zigzag of bays), running the length of the front.
-      const pts = [];
-      for (let y = 4, k = 0; y <= GH - 4; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
-      this.stampLine(team, pts, 1.05, DEPTH.trench);
-      // HQ dugout at the rear, joined to the front by a zigzag communication trench.
-      const hx = team === 0 ? 16 : GW - 17, hy = GH >> 1;
+      const [hx, hy] = this.bunkerPos(team);
       w.placeStruct('hq', team, hx, hy, true);
-      const comm = [];
-      const steps = 8;
-      for (let k = 0; k <= steps; k++) {
-        const x = hx + d * 3 + ((fx - hx - d * 3) * k) / steps;
-        comm.push({ x: x * CELL, y: (hy + (k % 2 ? 3 : -1) + (k === steps ? 0 : 0)) * CELL });
-      }
-      this.stampLine(team, comm, 0.9, DEPTH.trench);
-      // A dugout close behind the front for each starting section.
-      for (const fy of [0.3, 0.7]) {
-        const cy = Math.round(GH * fy);
-        const cx = fx - d * 6;
-        w.placeStruct('dugout', team, cx, cy, true);
-        this.stampLine(team, [{ x: (cx + d * 2) * CELL, y: cy * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 2) * CELL }], 0.8, DEPTH.trench);
-      }
-      // Dig it all out instantly so the parapets get their dirt.
-      for (const i of [...w.work[team]]) w.dig(i, 2);
       for (const s of w.structs) w.checkStruct(s);
       for (let k = 0; k < START_SQUADS; k++) {
-        const y = GH * (k === 0 ? 0.3 : 0.7) * CELL;
-        const sq = this.spawnSquad(team, (fx + 0.5) * CELL, y);
-        this.assignSlots(sq, (fx + 0.5) * CELL, y, 'hold');
-        for (const m of sq.members) { const [x, yy] = w.center(m.slot); m.x = x + rand(-2, 2); m.y = yy + rand(-2, 2); }
+        const x = (hx + fwdX(team) * 9) * CELL, y = (hy + (k === 0 ? -9 : 9)) * CELL;
+        const sq = this.spawnSquad(team, x, y);
+        this.assignSlots(sq, x, y, 'hold');
+        for (const m of sq.members) { const [mx, my] = w.center(m.slot); m.x = mx + rand(-2, 2); m.y = my + rand(-2, 2); }
       }
     }
   }
@@ -187,11 +169,12 @@ export class Game {
 
   // New sections march in from the rear edge every few turns.
   reinforce(team) {
-    const x = team === 0 ? CELL * 3 : WORLD_W - CELL * 3;
-    const y = rand(0.25, 0.75) * WORLD_H;
+    // They come up through the supply bunker.
+    const [hx, hy] = this.bunkerPos(team);
+    const x = (hx + fwdX(team) * 3) * CELL, y = hy * CELL;
     const sq = this.spawnSquad(team, x, y);
     if (!sq) return null;
-    this.assignSlots(sq, x + fwdX(team) * CELL * 8, y, 'hold');
+    this.assignSlots(sq, x + fwdX(team) * CELL * 8, y + rand(-12, 12) * CELL, 'hold');
     sq.nco.say(this, 'Reinforcements, reporting!', true);
     return sq;
   }
@@ -1076,10 +1059,10 @@ export class Game {
       }
       if (!d.complete) { if (!top) this.drawFrame(ctx, d, x, y, W, H); continue; }
       if (shelter) {
-        const side = this.dugoutEntrance(d);
+        const side = d.type === 'hq' ? (d.team === 0 ? 'w' : 'e') : this.dugoutEntrance(d);
         const dmg = d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2;
         const key = side + dmg;
-        if (!d.art || d.art.key !== key) d.art = { key, side, ...renderDugout(d, side, dmg), pts: dugoutPoints(d, side) };
+        if (!d.art || d.art.key !== key) d.art = { key, side, ...(d.type === 'hq' ? renderBunker(d, dmg) : renderDugout(d, side, dmg)), pts: dugoutPoints(d, side) };
         const a = d.art;
         ctx.drawImage(a.canvas, x + a.ox, y + a.oy, a.w, a.h);
         const occ = this.dugoutOccupants(d);
@@ -1395,16 +1378,21 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
+    // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);
+    const pts = [];
+    for (let y = 20, k = 0; y <= GH - 20; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
+    this.issue({ t: 'dig', team: 0, pts, r: 1.05, depth: DEPTH.trench });
     this.issue({ t: 'build', team: 0, kind: 'mg', cx: fx + 1, cy: 50 });
     this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 14, cy: 62 });
     this.issue({ t: 'dig', team: 0, pts: [{ x: (fx - 12) * CELL, y: 62 * CELL }, { x: (fx - 2) * CELL, y: 60 * CELL }], r: 0.9, depth: DEPTH.trench });
-    this.cam.x = (fx + 10) * CELL; this.cam.y = 60 * CELL;
+    const mine = this.squads.filter((s) => s.team === 0);
+    mine.forEach((sq, k) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'move', x: (fx - 2) * CELL, y: GH * (k ? 0.64 : 0.36) * CELL }));
+    this.cam.x = (fx - 10) * CELL; this.cam.y = 60 * CELL;
     this.clampCam();
     if (mode === 'attack') {
-      const sq = this.squads.find((s) => s.team === 0);
-      this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'attack', x: this.frontX(1) * CELL, y: 36 * CELL });
-      this.issue({ t: 'barrage', team: 0, x: this.frontX(1) * CELL, y: 36 * CELL });
+      this.issue({ t: 'order', team: 0, squad: mine[0].id, kind: 'attack', x: this.frontX(1) * CELL, y: 50 * CELL });
+      this.issue({ t: 'barrage', team: 0, x: this.frontX(1) * CELL, y: 50 * CELL });
     }
   }
 }

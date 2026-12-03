@@ -27,7 +27,7 @@ export const RANGE = { rifle: 48, mg: 80, mortar: 100 }; // in cells
 
 export const STRUCT = {
   dugout: { w: 4, h: 3, depth: 1.35 },
-  hq: { w: 5, h: 4, depth: 1.35 },
+  hq: { w: 3, h: 3, depth: 1.35 }, // the small supply bunker
   mg: { w: 2, h: 2, depth: 0.9 },
   mortar: { w: 2, h: 2, depth: 0.9 },
 };

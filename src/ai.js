@@ -13,30 +13,53 @@ export class AIPlayer {
 
   plan(g) {
     const team = this.team, d = fwdX(team), w = g.world;
-    const fx = g.frontX(team), efx = g.frontX(1 - team);
+    const fx = g.frontX(team);
     const cmd = (c) => g.issue({ team, ...c });
+    const zig = (x, y0, y1, amp) => {
+      const pts = [];
+      for (let y = y0, k = 0; y <= y1; y += 7, k++) pts.push({ x: (x + (k % 2 ? -amp : amp)) * CELL, y: y * CELL });
+      return pts;
+    };
     const mine = g.squads.filter((s) => s.team === team);
     const able = (sq) => sq.members.filter((m) => m.alive && !m.downed && !m.post);
     const myMen = g.soldiers.filter((s) => s.team === team && s.alive && !s.downed).length;
     const theirMen = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed).length;
     const posts = (type) => w.structs.filter((p) => p.team === team && p.type === type);
 
-    // --- Engineering: machine guns covering the front, a mortar behind, more dugouts.
-    if (posts('mg').length < 2 && g.turn <= 6) {
+    // --- Engineering. The field starts empty: first a fire trench across the middle of the front
+    // with the men sent up to dig it, then the rest of the line and a communication trench back
+    // to the supply bunker, then guns and dugouts.
+    if (g.turn === 1) {
+      cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.22), Math.round(GH * 0.78), 2.5), r: 1.05, depth: DEPTH.trench });
+      mine.forEach((sq, k) => cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx - d * 3) * CELL, y: GH * (k % 2 ? 0.64 : 0.36) * CELL }));
+    }
+    if (g.turn === 2) {
+      cmd({ t: 'dig', pts: zig(fx, 4, Math.round(GH * 0.22), 2.5), r: 1.05, depth: DEPTH.trench });
+      cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.78), GH - 4, 2.5), r: 1.05, depth: DEPTH.trench });
+      const [hx, hy] = g.bunkerPos(team);
+      const comm = [];
+      for (let k = 0; k <= 8; k++) comm.push({ x: (hx + d * 3 + ((fx - hx - d * 3) * k) / 8) * CELL, y: (hy + (k % 2 ? 3 : -1)) * CELL });
+      cmd({ t: 'dig', pts: comm, r: 0.75, depth: DEPTH.crawl });
+      for (const fy of [0.3, 0.7]) {
+        const cy = Math.round(GH * fy), cx = fx - d * 6;
+        if (cmd({ t: 'build', kind: 'dugout', cx, cy })) cmd({ t: 'dig', pts: [{ x: (cx + d * 2) * CELL, y: cy * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 2) * CELL }], r: 0.8, depth: DEPTH.trench });
+      }
+    }
+    if (posts('mg').length < 2 && g.turn >= 2 && g.turn <= 7) {
       const cy = Math.round(GH * (posts('mg').length ? rand(0.6, 0.75) : rand(0.25, 0.4)));
       const cx = fx + d * 1;
       if (cmd({ t: 'build', kind: 'mg', cx, cy })) {
         cmd({ t: 'dig', pts: [{ x: (cx - d * 1) * CELL, y: cy * CELL }, { x: (fx - d * 3) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
       }
     }
-    if (posts('mortar').length < 1 + (g.turn > 4 ? 1 : 0)) {
+    if (g.turn >= 2 && posts('mortar').length < 1 + (g.turn > 4 ? 1 : 0)) {
       const cy = Math.round(GH * rand(0.35, 0.65));
       const cx = fx - d * 14;
       if (cmd({ t: 'build', kind: 'mortar', cx, cy })) {
         cmd({ t: 'dig', pts: [{ x: (cx + d * 1) * CELL, y: cy * CELL }, { x: (cx + d * 6) * CELL, y: (cy + 3) * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
       }
     }
-    if (g.turn === 2 || g.turn === 5) {
+    if (g.turn === 4 || g.turn === 7) {
       // A support line behind the front, zigzagged.
       const x = fx - d * 9;
       const y0 = rand(10, 30), y1 = y0 + rand(40, 70);
@@ -48,6 +71,9 @@ export class AIPlayer {
 
     // --- Where is the player? Men in no man's land are an attack coming in.
     const enemies = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed);
+    // Their line is wherever their men actually are: the median of the forward half of them.
+    const xs = enemies.map((s) => s.x / CELL).sort((a, b) => (team === 0 ? b - a : a - b));
+    const efx = xs.length ? xs[Math.floor(xs.length / 4)] : g.frontX(1 - team);
     const inNML = enemies.filter((s) => {
       const cx = s.x / CELL;
       return cx > GW * NML_START && cx < GW * NML_END;
@@ -83,7 +109,7 @@ export class AIPlayer {
         let bestY = GH / 2, bestN = 1e9;
         for (let y = 12; y < GH - 12; y += 8) {
           let n = 0;
-          for (const s of enemies) if (Math.abs(s.y / CELL - y) < 12 && Math.abs(s.x / CELL - efx) < 15) n++;
+          for (const s of enemies) if (Math.abs(s.y / CELL - y) < 12 && Math.abs(s.x / CELL - efx) < 20) n++;
           n += random() * 2;
           if (n < bestN) { bestN = n; bestY = y; }
         }

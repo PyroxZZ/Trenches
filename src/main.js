@@ -23,7 +23,7 @@ if (q.has('debug')) {
     '\nLOG ' + JSON.stringify(game.log.map((c) => c.turn + ':' + c.team + ':' + c.t + (c.kind ? '/' + c.kind : '')));
   document.body.appendChild(pre);
 }
-if (q.has('demo') || q.has('ff') || q.has('turns')) document.getElementById('hint').hidden = true;
+if (q.has('demo') || q.has('ff') || q.has('turns') || q.has('nohint')) document.getElementById('hint').hidden = true;
 
 game.start();
 

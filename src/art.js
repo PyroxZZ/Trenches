@@ -136,6 +136,65 @@ export function renderDugout(d, side, dmg) {
   return { canvas: c, ox: -M, oy: -M, w: W + M * 2, h: H + M * 2 };
 }
 
+// The supply bunker: a small squat concrete block with a firing slit facing the enemy, a door at
+// the back where supplies come in, and a few sandbags banked against it.
+export function renderBunker(d, dmg) {
+  const W = d.w * CELL, H = d.h * CELL;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil((W + M * 2) * S);
+  c.height = Math.ceil((H + M * 2) * S);
+  const ctx = c.getContext('2d');
+  const r = rng(d.id * 6271 + 3);
+  ctx.setTransform(S, 0, 0, S, M * S, M * S);
+  const f = d.team === 1 ? -1 : 1;
+  // Earth banked up round the walls.
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.3)'; ctx.shadowBlur = 2 * S; ctx.shadowOffsetX = 0.6 * S; ctx.shadowOffsetY = 1 * S;
+  rrPath(ctx, -2, -2, W + 4, H + 4, 5);
+  ctx.fillStyle = '#7a6345';
+  ctx.fill();
+  ctx.restore();
+  // Concrete roof slab.
+  rrPath(ctx, 0.6, 0.9, W - 0.8, H - 0.8, 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+  rrPath(ctx, 0.2, 0.2, W - 0.8, H - 0.8, 2);
+  ctx.fillStyle = '#8b887d'; ctx.fill();
+  ctx.strokeStyle = 'rgba(40,38,34,0.5)'; ctx.lineWidth = 0.4; ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,245,0.12)';
+  rrPath(ctx, 1.2, 1.2, W - 2.8, 2.2, 1); ctx.fill();
+  // Shuttering marks and weathering.
+  ctx.strokeStyle = 'rgba(60,58,52,0.25)'; ctx.lineWidth = 0.25;
+  for (let x = 4; x < W - 1; x += 4) { ctx.beginPath(); ctx.moveTo(x, 0.8); ctx.lineTo(x, H - 1.2); ctx.stroke(); }
+  for (let k = 0; k < 6; k++) {
+    ctx.fillStyle = `rgba(70,66,56,${(0.1 + r() * 0.15).toFixed(2)})`;
+    ctx.beginPath(); ctx.arc(1.5 + r() * (W - 3), 1.5 + r() * (H - 3), 0.6 + r() * 1.4, 0, 6.2832); ctx.fill();
+  }
+  // Firing slit on the enemy side, door on the rear.
+  const fx = f > 0 ? W - 1.4 : 0.2;
+  ctx.fillStyle = '#16120d'; ctx.fillRect(fx, H / 2 - 3.2, 1.2, 6.4);
+  const dx = f > 0 ? -2.4 : W - 0.2;
+  ctx.fillStyle = '#2a221a'; ctx.fillRect(dx, H / 2 - 2.4, 2.6, 4.8);
+  ctx.fillStyle = '#6e5232'; ctx.fillRect(dx + (f > 0 ? 0 : 2), H / 2 - 2.8, 0.6, 5.6);
+  // Supply crates stacked by the door.
+  for (let k = 0; k < 2; k++) {
+    const bx = f > 0 ? -5.6 : W + 2.2, by = H / 2 + 3.4 + k * 2.6;
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(bx + 0.4, by + 0.5, 3.2, 2.2);
+    ctx.fillStyle = '#6b5a3a'; ctx.fillRect(bx, by, 3.2, 2.2);
+    ctx.strokeStyle = 'rgba(30,22,14,0.5)'; ctx.lineWidth = 0.25; ctx.strokeRect(bx, by, 3.2, 2.2);
+  }
+  // Sandbags banked on the enemy-facing corners.
+  for (const y of [1.5, H - 1.5]) {
+    const t = r();
+    sandbag(ctx, f > 0 ? W + 0.8 : -0.8, y, 3.9, 2.1, Math.PI / 2 + (t - 0.5) * 0.3, BAG_TONES[(t * BAG_TONES.length) | 0]);
+  }
+  if (dmg >= 1) {
+    ctx.strokeStyle = 'rgba(30,28,24,0.7)'; ctx.lineWidth = 0.4;
+    ctx.beginPath(); ctx.moveTo(W * 0.3, 1); ctx.lineTo(W * 0.45, H * 0.5); ctx.lineTo(W * 0.38, H - 1.5); ctx.stroke();
+  }
+  if (dmg >= 2) { ctx.fillStyle = '#1e1a14'; ctx.beginPath(); ctx.ellipse(W * 0.6, H * 0.45, 2.4, 1.8, 0.3, 0, 6.2832); ctx.fill(); }
+  return { canvas: c, ox: -M, oy: -M, w: W + M * 2, h: H + M * 2 };
+}
+
 // MG or mortar emplacement: a ring of sandbags round the pit, open at the rear for the crew.
 // The weapon itself is drawn live on top (it turns to aim).
 export function renderPost(p) {

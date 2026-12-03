@@ -1,13 +1,14 @@
 # Trenches
 
 A top-down trench warfare game for iPad and tablets, playable as a PWA.
-Your line is on the left, the enemy's on the right. Every turn has two halves:
+You hold the left, the enemy the right. The field starts completely open: each side has only a small
+supply bunker at its rear, where men and reinforcements come in. Every turn has two halves:
 
 - **Night (plan):** time stops. With an Apple Pencil or finger you draw trenches, place dugouts,
   machine-gun posts and mortars, send sections to move or attack, mark mortar targets and call barrages.
 - **Day (resolve):** press **End night** and both sides' orders play out together for 40 seconds.
 
-Take the enemy HQ (hold it with no defenders nearby for 8 seconds) or wipe out their men to win.
+Take the enemy's supply bunker (hold it with no defenders nearby for 8 seconds) or wipe out their men to win.
 The computer opponent gives orders through the same commands as you, so a human can later take
 its seat for 1v1 (or 2v2) multiplayer.
 
@@ -71,7 +72,8 @@ Command tools:
 
 URL parameters for quick testing:
 
-- `?demo` adds an MG post, a mortar and a trench to your line.
+- `?demo` orders a sample line: a zigzag trench, an MG post and a mortar, with both sections sent up.
+- `?nohint` hides the intro card.
 - `?demo=attack` also orders 1st Section to attack behind a barrage.
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.

@@ -28,8 +28,8 @@ export class UI {
     if (localStorage.getItem('tw-lefty') === '1') document.body.classList.add('lefty');
 
     const hint = $('hint');
-    if (localStorage.getItem('tw-hint2') === '1') hint.hidden = true;
-    $('hint-ok').addEventListener('click', () => { hint.hidden = true; localStorage.setItem('tw-hint2', '1'); });
+    if (localStorage.getItem('tw-hint3') === '1') hint.hidden = true;
+    $('hint-ok').addEventListener('click', () => { hint.hidden = true; localStorage.setItem('tw-hint3', '1'); });
 
     // iOS only starts audio inside a user gesture.
     for (const ev of ['pointerdown', 'pointerup', 'touchend']) document.addEventListener(ev, () => g.audio.unlock(), true);
@@ -90,11 +90,11 @@ export class UI {
       this.$('over-title').textContent = g.winner === team ? 'Victory' : 'Defeat';
       this.$('over-text').textContent = g.winner === team
         ? `The enemy line is broken after ${g.turn} turns.`
-        : `Your headquarters has fallen after ${g.turn} turns.`;
+        : `Your supply bunker has fallen after ${g.turn} turns.`;
     }
     const cap = g.capture[team];
-    if (cap > 0 && g.winner < 0) { this.banner.hidden = false; this.banner.textContent = 'ENEMY IN YOUR HQ!'; }
-    else if (g.capture[1 - team] > 0 && g.winner < 0) { this.banner.hidden = false; this.banner.textContent = 'TAKING THE ENEMY HQ…'; }
+    if (cap > 0 && g.winner < 0) { this.banner.hidden = false; this.banner.textContent = 'ENEMY AT YOUR BUNKER!'; }
+    else if (g.capture[1 - team] > 0 && g.winner < 0) { this.banner.hidden = false; this.banner.textContent = 'TAKING THE ENEMY BUNKER…'; }
     else this.banner.hidden = true;
 
     const s = g.selected;
