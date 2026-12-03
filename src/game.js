@@ -9,6 +9,7 @@ import { GameAudio } from './audio.js';
 import { Input } from './input.js';
 import { UI } from './ui.js';
 import { findPath } from './path.js';
+import { renderDugout, dugoutPoints } from './art.js';
 
 const STEP = 1 / 60;
 const SQUAD_NAMES = ['1st Section', '2nd Section', '3rd Section', '4th Section', '5th Section'];
@@ -140,6 +141,13 @@ export class Game {
     this.updateBarrage(dt);
     for (const s of this.soldiers) s.update(dt, this);
     this.updateSquads(dt);
+    // Occupied dugouts have a stove going.
+    for (const d of this.world.dugouts) {
+      if (d.complete && d.art && Math.random() < dt * 1.2 && this.dugoutOccupants(d)) {
+        const [px, py] = d.art.pts.pipe;
+        this.fx.puff(px, py);
+      }
+    }
     this.fx.update(dt);
   }
 
@@ -317,9 +325,10 @@ export class Game {
   fireShell() {
     let tx, ty;
     const alive = this.soldiers.filter((s) => s.alive);
-    if (alive.length && Math.random() < 0.6) {
+    // Enemy gunners range on your line roughly, not on individual men.
+    if (alive.length && Math.random() < 0.45) {
       const s = pick(alive);
-      tx = s.x + gauss() * CELL * 5.5; ty = s.y + gauss() * CELL * 5.5;
+      tx = s.x + gauss() * CELL * 7.5; ty = s.y + gauss() * CELL * 7.5;
     } else {
       tx = rand(CELL * 6, WORLD_W - CELL * 6);
       ty = rand(WORLD_H * (NO_MANS_LAND - 0.04), WORLD_H * 0.95);
@@ -547,58 +556,66 @@ export class Game {
     const w = this.world;
     for (const d of w.dugouts) {
       const x = d.x0 * CELL, y = d.y0 * CELL, W = d.w * CELL, H = d.h * CELL;
-      if (!d.complete) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(240,230,200,0.55)';
-        ctx.lineWidth = 0.8;
-        ctx.setLineDash([2.5, 2]);
-        ctx.strokeRect(x + 0.5, y + 0.5, W - 1, H - 1);
-        ctx.setLineDash([]);
-        ctx.fillStyle = 'rgba(110,80,50,0.9)';
-        for (const [px, py] of [[x + 1, y + 1], [x + W - 3, y + 1], [x + 1, y + H - 3], [x + W - 3, y + H - 3]]) ctx.fillRect(px, py, 2, 2);
-        ctx.restore();
-        continue;
-      }
-      ctx.save();
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
-      ctx.fillRect(x + 2, y + 2.5, W, H);
-      ctx.fillStyle = '#5e4a33';
-      ctx.fillRect(x + 0.5, y + 0.5, W - 1, H - 1);
-      for (let py = y + 1; py < y + H - 1; py += 2.6) {
-        ctx.fillStyle = ((py - y) / 2.6) % 2 < 1 ? '#6d5639' : '#56432d';
-        ctx.fillRect(x + 1, py, W - 2, 2.2);
-      }
-      ctx.fillStyle = '#a8946a';
-      for (let px = x + 1.5; px < x + W - 1; px += 3.2) {
-        ctx.beginPath(); ctx.ellipse(px + 1.3, y + 1.4, 1.6, 1.1, 0, 0, 6.2832); ctx.fill();
-      }
+      if (!d.complete) { this.drawDugoutFrame(ctx, d, x, y, W, H); continue; }
       // Entrance faces whichever side has the most dug trench next to it.
       const side = this.dugoutEntrance(d);
-      ctx.fillStyle = '#1e160f';
-      if (side === 'n') ctx.fillRect(x + W / 2 - 3, y, 6, 2.5);
-      else if (side === 'e') ctx.fillRect(x + W - 2.5, y + H / 2 - 3, 2.5, 6);
-      else if (side === 'w') ctx.fillRect(x, y + H / 2 - 3, 2.5, 6);
-      else ctx.fillRect(x + W / 2 - 3, y + H - 2.5, 6, 2.5);
-      if (d.hp < 1) {
-        ctx.strokeStyle = 'rgba(20,14,8,0.8)';
-        ctx.lineWidth = 0.5;
-        ctx.beginPath();
-        ctx.moveTo(x + W * 0.3, y + 2); ctx.lineTo(x + W * 0.45, y + H * 0.5); ctx.lineTo(x + W * 0.35, y + H - 3);
-        if (d.hp < 0.5) { ctx.moveTo(x + W * 0.7, y + 3); ctx.lineTo(x + W * 0.6, y + H * 0.6); }
-        ctx.stroke();
-      }
-      let occ = 0;
-      for (const s of this.soldiers) if (s.alive && s.inDugout === d.id) occ++;
+      const dmg = d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2;
+      const key = side + dmg;
+      if (!d.art || d.art.key !== key) d.art = { key, side, ...renderDugout(d, side, dmg), pts: dugoutPoints(d, side) };
+      const a = d.art;
+      ctx.drawImage(a.canvas, x + a.ox, y + a.oy, a.w, a.h);
+      const occ = this.dugoutOccupants(d);
       if (occ) {
-        ctx.fillStyle = 'rgba(20,16,10,0.85)';
-        ctx.beginPath(); ctx.arc(x + W - 3, y + 3, 2.8, 0, 6.2832); ctx.fill();
+        // Lantern light spilling out of the doorway, flickering.
+        const [dx, dy] = a.pts.door;
+        const fl = 0.85 + 0.15 * Math.sin(this.time * 13 + d.id) * Math.sin(this.time * 7.3);
+        const gl = ctx.createRadialGradient(dx, dy, 0, dx, dy, 9 * fl);
+        gl.addColorStop(0, 'rgba(255,190,90,0.55)');
+        gl.addColorStop(1, 'rgba(255,150,60,0)');
+        ctx.fillStyle = gl;
+        ctx.beginPath(); ctx.arc(dx, dy, 9 * fl, 0, 6.2832); ctx.fill();
+        const [bx, by] = [x + W - 2.5, y + 2.5];
+        ctx.fillStyle = 'rgba(20,16,10,0.8)';
+        ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 6.2832); ctx.fill();
         ctx.fillStyle = '#f0e4c0';
-        ctx.font = '700 3.6px -apple-system, system-ui, sans-serif';
+        ctx.font = '700 3.4px -apple-system, system-ui, sans-serif';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(occ), x + W - 3, y + 3.2);
+        ctx.fillText(String(occ), bx, by + 0.2);
       }
-      ctx.restore();
     }
+  }
+
+  dugoutOccupants(d) {
+    let n = 0;
+    for (const s of this.soldiers) if (s.alive && s.inDugout === d.id) n++;
+    return n;
+  }
+
+  // An unfinished dugout: chalk outline, corner posts, and roof beams going in as the digging progresses.
+  drawDugoutFrame(ctx, d, x, y, W, H) {
+    const w = this.world;
+    let prog = 0;
+    for (const c of d.cells) prog += Math.min(1, w.depth[c] / w.target[c]);
+    prog /= d.cells.length;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(240,230,200,0.5)';
+    ctx.lineWidth = 0.7;
+    ctx.setLineDash([2.5, 2]);
+    ctx.strokeRect(x + 0.5, y + 0.5, W - 1, H - 1);
+    ctx.setLineDash([]);
+    const beam = (bx, by, bw, bh) => {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(bx + 0.6, by + 0.9, bw, bh);
+      ctx.fillStyle = '#6e5232';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = 'rgba(255,230,180,0.16)';
+      ctx.fillRect(bx, by, bw, Math.min(bh, 0.45));
+    };
+    if (prog > 0.15) for (const [px, py] of [[x + 0.5, y + 0.5], [x + W - 2.5, y + 0.5], [x + 0.5, y + H - 2.5], [x + W - 2.5, y + H - 2.5]]) beam(px, py, 2, 2);
+    if (prog > 0.45) { beam(x + 0.5, y + 1, W - 1, 1.3); beam(x + 0.5, y + H - 2.3, W - 1, 1.3); }
+    const n = Math.floor(clamp((prog - 0.55) / 0.45, 0, 1) * 7);
+    for (let k = 0; k < n; k++) beam(x + 2 + k * ((W - 5) / 6), y + 0.5, 1.4, H - 1);
+    ctx.restore();
   }
 
   dugoutEntrance(d) {

@@ -4,6 +4,7 @@
 import { CELL, GW, GH, TS, WORLD_W, WORLD_H, NO_MANS_LAND } from './config.js';
 import { clamp, lerp, rand, fbm, hash2 } from './util.js';
 import { K_DUGOUT } from './world.js';
+import { sandbag, BAG_TONES } from './art.js';
 
 function mk(w, h) {
   const c = document.createElement('canvas');
@@ -214,20 +215,81 @@ export class TerrainRenderer {
         disc(cx(j) + 0.5, cy(j) + 0.9, CELL * 0.74, `rgba(${r},${g},${b},${Math.min(1, dd * 2.2).toFixed(3)})`);
       }
     }
-    // Duckboards: only down the middle of finished fire trenches (cells with dug ground on both sides).
     const dd = w.depth[i];
-    const deep = (j) => j >= 0 && j < GW * GH && w.depth[j] > 0.7;
-    const ew = x > 0 && x < GW - 1 && deep(i - 1) && deep(i + 1);
-    const ns = deep(i - GW) && deep(i + GW);
-    if (dd > 0.85 && w.kind[i] !== K_DUGOUT && (ew || ns) && hash2(x * 3, y * 7) > 0.25) {
-      ctx.fillStyle = 'rgba(118,92,60,0.32)';
-      for (const k of [1.3, 3.8, 6.3]) {
-        if (ew && !ns) ctx.fillRect(px + k - 0.4, py + 2.8, 0.8, 3.2);
-        else if (ns && !ew) ctx.fillRect(px + 2.8, py + k - 0.4, 3.2, 0.8);
+    const isTrench = w.kind[i] !== K_DUGOUT;
+    if (dd > 0.85 && isTrench) {
+      this.drawDuckboards(ctx, i, x, y, px, py);
+      // The odd muddy puddle on the trench floor.
+      if (hash2(x * 5 + 1, y * 11) > 0.9) {
+        const ox = px + 3 + hash2(x, y * 3) * 2, oy = py + 3.5 + hash2(x * 7, y) * 2;
+        ctx.fillStyle = 'rgba(62,70,72,0.6)';
+        ctx.beginPath(); ctx.ellipse(ox, oy, 2.3, 1.4, hash2(x, y) * 3, 0, 6.2832); ctx.fill();
+        ctx.strokeStyle = 'rgba(205,215,220,0.25)';
+        ctx.lineWidth = 0.3;
+        ctx.beginPath(); ctx.ellipse(ox - 0.4, oy - 0.3, 1.4, 0.6, 0.2, 3.6, 5.4); ctx.stroke();
       }
     } else if (dd > 0.3 && hash2(x, y) > 0.6) {
       ctx.fillStyle = 'rgba(20,14,8,0.25)';
       ctx.fillRect(px + hash2(y, x) * 6, py + hash2(x + 7, y) * 6, 1.2, 1.2);
+    }
+    // Revetment stakes holding up the side and rear walls of deep trenches.
+    if (dd > 0.7 && isTrench) {
+      const open = (j) => w.depth[j] < 0.3 && w.kind[j] !== K_DUGOUT;
+      const stake = (sx, sy) => {
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.fillRect(sx - 0.3, sy - 0.2, 1.2, 1.2);
+        ctx.fillStyle = '#4a3420';
+        ctx.fillRect(sx - 0.6, sy - 0.6, 1.1, 1.1);
+        ctx.fillStyle = 'rgba(230,200,150,0.3)';
+        ctx.fillRect(sx - 0.6, sy - 0.6, 1.1, 0.35);
+      };
+      const j1 = hash2(x * 13, y * 3) * 3 - 1.5;
+      if (x > 0 && open(i - 1) && hash2(x, y * 5) > 0.35) stake(px + 1.4, py + 4 + j1);
+      if (x < GW - 1 && open(i + 1) && hash2(x * 5, y) > 0.35) stake(px + 6.6, py + 4 - j1);
+      if (y < GH - 1 && open(i + GW) && hash2(x * 9, y * 9) > 0.35) stake(px + 4 + j1, py + 6.6);
+    }
+    // Sandbag parapet along the enemy-facing (north) lip of finished fire trenches.
+    // Bags straddle the cell edge, so neighbours' bags are drawn too (clipped to this cell).
+    for (const j of nb) {
+      if (w.depth[j] < 0.85 || w.kind[j] === K_DUGOUT) continue;
+      const jx = j % GW, jy = (j / GW) | 0;
+      if (jy < GH * 0.15) continue; // not on the enemy's own trench line
+      const n = j - GW;
+      if (w.depth[n] >= 0.35 || w.kind[n] === K_DUGOUT) continue;
+      const top = jy * CELL;
+      for (let k = 0; k < 2; k++) {
+        const h = hash2(jx * 31 + k, jy * 17);
+        sandbag(ctx, jx * CELL + 2 + k * 4 + (h - 0.5) * 0.8, top - 0.2 + (hash2(jx + k, jy) - 0.5) * 0.6, 3.9, 2.1, (h - 0.5) * 0.25, BAG_TONES[(h * BAG_TONES.length) | 0]);
+      }
+      const h2 = hash2(jx * 7, jy * 29);
+      if (h2 > 0.55) sandbag(ctx, jx * CELL + 4 + (h2 - 0.75) * 3, top - 2.2, 3.9, 2.1, (h2 - 0.75) * 0.4, BAG_TONES[((h2 * 7) | 0) % BAG_TONES.length]);
+    }
+    ctx.restore();
+  }
+
+  // Duckboards laid along the middle of straight runs of trench.
+  drawDuckboards(ctx, i, x, y, px, py) {
+    const w = this.world;
+    const deep = (xx, yy) => xx >= 0 && yy >= 0 && xx < GW && yy < GH && w.depth[yy * GW + xx] > 0.7;
+    const run = (dx, dy) => { let n = 0; for (let k = 1; k <= 3 && deep(x + dx * k, y + dy * k); k++) n++; return n; };
+    const left = run(-1, 0), right = run(1, 0), up = run(0, -1), down = run(0, 1);
+    const horiz = left + right >= 3 && left + right > up + down;
+    const vert = up + down >= 3 && up + down > left + right;
+    // Pick one line across the trench's width: the middle (or lower-middle) cell.
+    if (horiz && !(up >= 1 && up >= down && up - down <= 1)) return;
+    if (vert && !(left >= 1 && left >= right && left - right <= 1)) return;
+    if (!horiz && !vert) return;
+    ctx.save();
+    if (vert) { ctx.translate(px + CELL / 2, py + CELL / 2); ctx.rotate(Math.PI / 2); ctx.translate(-px - CELL / 2, -py - CELL / 2); }
+    const cy = py + CELL / 2 - (horiz ? 1 : 0);
+    ctx.fillStyle = 'rgba(30,20,12,0.45)';
+    ctx.fillRect(px, cy - 1.6, CELL, 0.5);
+    ctx.fillRect(px, cy + 1.1, CELL, 0.5);
+    for (let k = 0.6; k < CELL; k += 1.35) {
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(px + k + 0.25, cy - 1.75, 0.85, 3.8);
+      ctx.fillStyle = hash2(x * 3 + k * 10, y) > 0.5 ? '#7d6141' : '#715638';
+      ctx.fillRect(px + k, cy - 2, 0.85, 3.8);
     }
     ctx.restore();
   }

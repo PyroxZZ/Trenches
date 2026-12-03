@@ -406,8 +406,8 @@ export class Soldier {
     this.sub.re -= dt;
     if (this.sub.re <= 0) {
       this.sub.re = rand(3, 5);
-      // Re-think if our spot is getting hammered.
-      if (this.sub.spot >= 0 && g.dangerAtCell(this.sub.spot) > 0.6 && this.inDugout < 0) this.sub.spot = this.findCover(g);
+      // Not in a dugout yet: look again (a dugout may have been finished, freed up, or we got more scared).
+      if (this.inDugout < 0) this.sub.spot = this.findCover(g);
     }
     const spot = this.sub.spot;
     if (spot >= 0 && !this.near(g, spot, 0.6)) {
@@ -434,10 +434,11 @@ export class Soldier {
       if (load >= d.cells.length) continue;
       const [cx, cy] = w.center(d.cells[(d.cells.length / 2) | 0]);
       const dist = Math.hypot(cx - this.x, cy - this.y) / CELL;
-      if (dist > 35) continue;
+      if (dist > 60) continue;
       let cell = -1, cc = 1e9;
       for (const c of d.cells) { const k = g.crowd(c, this); if (k < cc) { cc = k; cell = c; } }
-      const s = 7 - dist * 0.16;
+      // The more frightened, the further a man will run for a dugout.
+      const s = 7 + this.fear * 4 - dist * (0.16 - this.fear * 0.07);
       if (s > bs) { bs = s; best = cell; }
     }
     const local = this.findSpot(g, 9, (i) => w.cover(i) * 5 - g.dangerAtCell(i) * 3 - (w.isWork(i) ? 0.3 : 0));

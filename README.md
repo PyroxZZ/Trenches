@@ -75,7 +75,8 @@ src/game.js       loop, camera, artillery, squads, rendering
 src/soldier.js    soldier AI (utility scoring, actions, movement)
 src/drawSoldier.js procedural soldier animation
 src/world.js      dig grid: depth, blueprint, spoil, craters, dugouts
-src/terrain.js    ground rendering (redraws only changed cells)
+src/terrain.js    ground rendering (redraws only changed cells): parapet sandbags, duckboards, stakes, puddles
+src/art.js        sandbags and dugout artwork (cached per dugout)
 src/path.js       A* pathfinding
 src/input.js      Pencil, touch, mouse and pinch handling
 src/effects.js    particles
