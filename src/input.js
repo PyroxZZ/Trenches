@@ -5,6 +5,8 @@
 // - Mouse: left draws, right/middle drags pan, wheel zooms.
 // - Pencil hover (newer iPads) shows where the trench would go.
 
+const STRING_PX = 14; // stabilizer string length in screen pixels
+
 export class Input {
   constructor(game, canvas) {
     this.g = game;
@@ -82,16 +84,24 @@ export class Input {
     const st = this.stroke;
     if (st && st.id === e.pointerId) {
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      // "Lazy brush": the line is pulled along behind the pen on a short string, so hand tremor
+      // within the string length never reaches the line. Erasing follows the pen directly.
+      const R = STRING_PX / this.g.cam.zoom;
       for (const ce of (evs.length ? evs : [e])) {
         const [cx, cy] = this.pt(ce);
         const [wx, wy] = this.g.screenToWorld(cx, cy);
+        st.tip = { x: wx, y: wy };
+        if (st.tool === 'erase') { this.g.eraseAt(wx, wy); continue; }
         const last = st.pts[st.pts.length - 1];
-        if (Math.hypot(wx - last.x, wy - last.y) < 0.6) continue;
-        st.pts.push({ x: wx, y: wy, p: st.src === 'pen' ? (ce.pressure || 0.5) : 0.5 });
-        if (st.tool === 'erase') this.g.eraseAt(wx, wy);
+        const d = Math.hypot(wx - last.x, wy - last.y);
+        if (d <= R) continue;
+        const k = (d - R) / d;
+        const nx = last.x + (wx - last.x) * k, ny = last.y + (wy - last.y) * k;
+        if (Math.hypot(nx - last.x, ny - last.y) < 0.6) continue;
+        st.pts.push({ x: nx, y: ny, p: st.src === 'pen' ? (ce.pressure || 0.5) : 0.5 });
       }
       st.maxD = Math.max(st.maxD, Math.hypot(sx - st.sx0, sy - st.sy0));
-      if (st.tool === 'dugout') { const l = st.pts[st.pts.length - 1]; this.g.ghost = { x: l.x, y: l.y }; }
+      if (st.tool === 'dugout' && st.tip) this.g.ghost = { x: st.tip.x, y: st.tip.y };
       return;
     }
 
@@ -119,6 +129,11 @@ export class Input {
     if (st && st.id === e.pointerId) {
       this.stroke = null;
       if (!cancelled) {
+        // The string makes the line trail the pen, so finish it at the pen tip.
+        if (st.tip && st.tool !== 'erase') {
+          const last = st.pts[st.pts.length - 1];
+          if (Math.hypot(st.tip.x - last.x, st.tip.y - last.y) > 0.6) st.pts.push({ x: st.tip.x, y: st.tip.y, p: last.p });
+        }
         const dur = performance.now() - st.t0;
         if (st.maxD < 10 && dur < 350 && st.tool !== 'dugout') this.g.tapAt(st.pts[0].x, st.pts[0].y);
         else this.g.commitStroke(st);

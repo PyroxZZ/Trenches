@@ -48,6 +48,9 @@ export class Game {
     this.firstResize = true;
     this.resize();
     addEventListener('resize', () => this.resize());
+    addEventListener('orientationchange', () => setTimeout(() => this.resize(), 300));
+    if (window.visualViewport) visualViewport.addEventListener('resize', () => this.resize());
+    if (window.ResizeObserver) new ResizeObserver(() => this.resize()).observe(canvas);
     this.input = new Input(this, canvas);
     this.ui = new UI(this);
     this.spawnSquad(WORLD_W / 2, WORLD_H * 0.8);
@@ -55,7 +58,10 @@ export class Game {
 
   // ---------------------------------------------------------------- setup
   resize() {
-    this.vw = innerWidth; this.vh = innerHeight;
+    // Use the canvas's real on-screen size. On iPad home-screen apps 100vh and innerHeight can differ,
+    // which stretched the image and made drawing land below the Pencil.
+    const r = this.canvas.getBoundingClientRect();
+    this.vw = r.width || innerWidth; this.vh = r.height || innerHeight;
     this.dpr = Math.min(2, devicePixelRatio || 1);
     this.canvas.width = Math.round(this.vw * this.dpr);
     this.canvas.height = Math.round(this.vh * this.dpr);
@@ -401,9 +407,8 @@ export class Game {
     } else {
       const depth = st.tool === 'crawl' ? DEPTH.crawl : DEPTH.trench;
       const kind = 1;
-      const baseR = st.tool === 'crawl' ? 0.72 : 1.05;
-      for (const p of smoothStroke(st.pts)) {
-        const r = baseR * (st.src === 'pen' ? 0.8 + 0.5 * clamp(p.p, 0, 1) : 1);
+      const r = strokeRadius(st);
+      for (const p of resample(straighten(st.pts))) {
         const cx = p.x / CELL, cy = p.y / CELL;
         for (let y = Math.floor(cy - r - 1); y <= Math.ceil(cy + r); y++) {
           for (let x = Math.floor(cx - r - 1); x <= Math.ceil(cx + r); x++) {
@@ -621,18 +626,29 @@ export class Game {
     const st = this.input.stroke;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    if (st && (st.tool === 'trench' || st.tool === 'crawl') && st.pts.length > 1) {
-      const r = st.tool === 'crawl' ? 0.72 : 1.05;
+    if (st && (st.tool === 'trench' || st.tool === 'crawl')) {
+      // Preview exactly what will be dug: the straightened line, plus the stabilizer string to the pen tip.
+      const pts = st.pts.length > 1 ? straighten(st.pts) : st.pts;
+      const end = pts[pts.length - 1];
       ctx.strokeStyle = 'rgba(240,232,210,0.3)';
-      ctx.lineWidth = r * 2 * CELL;
+      ctx.lineWidth = strokeRadius(st) * 2 * CELL;
       ctx.beginPath();
-      ctx.moveTo(st.pts[0].x, st.pts[0].y);
-      for (const p of st.pts) ctx.lineTo(p.x, p.y);
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (const p of pts) ctx.lineTo(p.x, p.y);
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,250,235,0.8)';
+      ctx.strokeStyle = 'rgba(255,250,235,0.85)';
       ctx.lineWidth = 0.8;
       ctx.setLineDash([3, 2]);
       ctx.stroke();
+      if (st.tip) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(255,250,235,0.35)';
+        ctx.lineWidth = 0.5;
+        ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.lineTo(st.tip.x, st.tip.y); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,250,235,0.9)';
+        ctx.beginPath(); ctx.arc(end.x, end.y, 1.2, 0, 6.2832); ctx.fill();
+      }
+      ctx.setLineDash([]);
     }
     if (st && st.tool === 'erase') {
       const p = st.pts[st.pts.length - 1];
@@ -704,19 +720,43 @@ export class Game {
   }
 }
 
-// Smooth a raw stroke (Chaikin) and resample it at even spacing.
-function smoothStroke(raw) {
-  let pts = raw;
-  for (let it = 0; it < 2 && pts.length > 2; it++) {
-    const out = [pts[0]];
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i], b = pts[i + 1];
-      out.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25, p: a.p * 0.75 + b.p * 0.25 });
-      out.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75, p: a.p * 0.25 + b.p * 0.75 });
+// One width for the whole stroke, set by the average pen pressure. Per-point width made lumpy edges.
+function strokeRadius(st) {
+  const base = st.tool === 'crawl' ? 0.72 : 1.05;
+  if (st.src !== 'pen' || !st.pts.length) return base;
+  let sum = 0;
+  for (const p of st.pts) sum += p.p;
+  return base * (0.8 + 0.5 * clamp(sum / st.pts.length, 0, 1));
+}
+
+// Straighten a stroke into a few straight segments (Ramer-Douglas-Peucker): wobble smaller than
+// STRAIGHT_TOL disappears, real corners such as zigzag bends are kept sharp.
+const STRAIGHT_TOL = CELL * 0.75;
+function straighten(pts) {
+  if (pts.length < 3) return pts.slice();
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const A = pts[a], B = pts[b];
+    const dx = B.x - A.x, dy = B.y - A.y;
+    const len = Math.hypot(dx, dy) || 1e-6;
+    let best = -1, bd = 0;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs((pts[i].x - A.x) * dy - (pts[i].y - A.y) * dx) / len;
+      if (d > bd) { bd = d; best = i; }
     }
-    out.push(pts[pts.length - 1]);
-    pts = out;
+    if (best >= 0 && bd > STRAIGHT_TOL) {
+      keep[best] = 1;
+      stack.push([a, best], [best, b]);
+    }
   }
+  return pts.filter((_, i) => keep[i]);
+}
+
+// Points at even spacing along the polyline, for stamping the trench into the grid.
+function resample(pts) {
   const step = CELL * 0.35;
   const res = [pts[0]];
   let carry = 0;
