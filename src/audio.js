@@ -118,6 +118,28 @@ export class GameAudio {
     o.start(t); o.stop(t + 0.32);
   }
 
+  // An officer's trench whistle: two shrill trilling blasts.
+  blow(vol, pan) {
+    if (!this.ok()) return;
+    const c = this.ctx, t0 = c.currentTime;
+    for (const [st, len] of [[0, 0.32], [0.42, 0.75]]) {
+      const t = t0 + st;
+      const o = c.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(2900, t);
+      const lfo = c.createOscillator(), lg = c.createGain();
+      lfo.frequency.value = 38; lg.gain.value = 140;
+      lfo.connect(lg); lg.connect(o.frequency);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.09 * vol + 0.001, t + 0.03);
+      g.gain.setValueAtTime(0.09 * vol + 0.001, t + len - 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g); g.connect(this.out(pan));
+      o.start(t); lfo.start(t); o.stop(t + len + 0.02); lfo.stop(t + len + 0.02);
+    }
+  }
+
   scrape(vol, pan) {
     if (!this.ok()) return;
     const c = this.ctx, t = c.currentTime;

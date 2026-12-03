@@ -241,40 +241,131 @@ export class Game {
   gunsReady(team) { return this.guns(team).filter((p) => p.crew.length > 0 && (p.readyTurn || 0) <= this.turn); }
 
   // Where each man of a section should go. Holding or moving: the best covered cells round the
-  // point, spaced out. Attacking: a line abreast across the objective.
+  // point, spaced out. Attacking: first a line abreast at a rally point in their own forward
+  // trench (or where they stand), then a line abreast across the objective, in its trench if any.
   assignSlots(sq, x, y, kind) {
     const w = this.world;
     const men = sq.members.filter((m) => m.alive && !m.downed && !m.post);
     const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
-    const taken = [];
-    const freeOf = (i) => taken.every((j) => Math.hypot((i % GW) - (j % GW), ((i / GW) | 0) - ((j / GW) | 0)) >= 1.9);
-    sq.order = kind === 'hold' ? null : { kind, x, y, from: this.squadCentre(sq), turn: this.turn };
-    for (let k = 0; k < men.length; k++) {
-      const m = men[k];
-      let best = -1, bs = -1e9;
-      const ox = kind === 'attack' ? 0 : 0, oy = kind === 'attack' ? (k - (men.length - 1) / 2) * 2.4 : 0;
-      const R = kind === 'attack' ? 3 : 7;
-      for (let yy = cy + oy - R; yy <= cy + oy + R; yy++) {
-        for (let xx = cx + ox - R; xx <= cx + ox + R; xx++) {
-          const ix = Math.round(xx), iy = Math.round(yy);
-          if (!w.inb(ix, iy)) continue;
-          const i = iy * GW + ix;
-          const d = Math.hypot(ix - cx - ox, iy - cy - oy);
-          if (d > R || !freeOf(i)) continue;
-          const st = w.structAt(i);
-          let s = w.cover(i) * 3 - d * 0.35;
-          if (st && st.type !== 'dugout') s -= 4; // keep out of posts and the HQ
-          if (w.isWork(i)) s -= 0.5;
-          if (s > bs) { bs = s; best = i; }
+    const from = this.squadCentre(sq);
+    sq.order = kind === 'hold' ? null : { kind, x, y, from, turn: this.turn };
+    sq.saidTaken = false;
+    const enemyTrench = (i) => w.owner[i] === 1 - sq.team && w.depth[i] > 0.4;
+    const ownTrench = (i) => w.owner[i] === sq.team && w.depth[i] > 0.4;
+    const line = (lx, ly, R, score) => {
+      const taken = [];
+      const freeOf = (i) => taken.every((j) => Math.hypot((i % GW) - (j % GW), ((i / GW) | 0) - ((j / GW) | 0)) >= 1.9);
+      return men.map((m, k) => {
+        const oy = kind === 'attack' ? (k - (men.length - 1) / 2) * 2.4 : 0;
+        let best = -1, bs = -1e9;
+        for (let yy = Math.round(ly + oy - R); yy <= ly + oy + R; yy++) {
+          for (let xx = Math.round(lx - R); xx <= lx + R; xx++) {
+            if (!w.inb(xx, yy)) continue;
+            const i = yy * GW + xx;
+            const d = Math.hypot(xx - lx, yy - ly - oy);
+            if (d > R || !freeOf(i)) continue;
+            const st = w.structAt(i);
+            let s = score(i) - d * 0.35;
+            if (st && st.type !== 'dugout') s -= 4; // keep out of posts and the HQ
+            if (w.isWork(i)) s -= 0.5;
+            if (s > bs) { bs = s; best = i; }
+          }
         }
+        if (best < 0) best = w.cellOf((lx + 0.5) * CELL, (ly + oy + 0.5) * CELL);
+        taken.push(best);
+        return best;
+      });
+    };
+    if (kind !== 'attack') {
+      const slots = line(cx, cy, 7, (i) => w.cover(i) * 3);
+      men.forEach((m, k) => this.setSlot(m, slots[k], kind));
+      return;
+    }
+    // Two sections sent at the same spot go side by side on a broader front, not on top of each other.
+    const span = men.length * 1.2 + 2;
+    let ccy = cy;
+    for (let guard = 0; guard < 4; guard++) {
+      const clash = this.squads.find((q) => q !== sq && q.team === sq.team && q.order && q.order.kind === 'attack' &&
+        Math.abs(q.order.x / CELL - cx) < 12 && Math.abs(q.order.cy - ccy) < (q.order.span + span) * 0.45);
+      if (!clash) break;
+      const dir = ccy >= clash.order.cy ? 1 : -1;
+      const gap = (clash.order.span + span) / 2;
+      ccy = clash.order.cy + dir * gap;
+      if (ccy < 3 || ccy > GH - 4) ccy = clash.order.cy - dir * gap;
+    }
+    ccy = clamp(Math.round(ccy), 3, GH - 4);
+    // Charge line: strongly prefer the enemy's own trench, so the men jump in and take it.
+    const slots = line(cx, ccy, 4, (i) => w.cover(i) * 3 + (enemyTrench(i) ? 3 : 0));
+    // Rally point: the most forward friendly trench between the section and the objective,
+    // near the line of attack. Failing that, they form up where they are.
+    const d = fwdX(sq.team);
+    const sx = from ? from.x / CELL : cx;
+    const fy = clamp(ccy, 4, GH - 5);
+    let rx = null;
+    for (let xx = Math.round(sx); (cx - xx) * d > 0; xx += d) {
+      for (let yy = fy - 8; yy <= fy + 8; yy++) {
+        if (w.inb(xx, yy) && ownTrench(yy * GW + xx)) { rx = xx; break; }
       }
-      if (best < 0) best = w.cellOf(x, y);
-      taken.push(best);
-      m.slot = best;
-      m.slotReached = kind === 'hold';
-      m.arrived = kind !== 'attack';
-      m.pinned = false;
-      m.thinkT = Math.min(m.thinkT, rand(0.1, 0.6));
+    }
+    if (rx === null) rx = Math.round(sx);
+    const o = sq.order;
+    o.rx = rx; o.ry = fy; o.t = 0; o.lineP = 0; o.cy = ccy; o.span = span;
+    o.phase = (cx - rx) * d >= 10 ? 'form' : 'charge';
+    const form = o.phase === 'form' ? line(rx, fy, 3, (i) => w.cover(i) * 3 + (ownTrench(i) ? 1 : 0)) : null;
+    men.forEach((m, k) => {
+      this.setSlot(m, slots[k], kind);
+      m.formSlot = form ? form[k] : -1;
+      m.formed = !form;
+    });
+  }
+
+  setSlot(m, i, kind) {
+    m.slot = i;
+    m.slotReached = kind === 'hold';
+    m.arrived = kind !== 'attack';
+    m.pinned = false;
+    m.thinkT = Math.min(m.thinkT, rand(0.1, 0.6));
+  }
+
+  // Attacks: a section forms up at its rally point, waits for the others forming up near it,
+  // then goes over together and keeps a ragged line on the way across.
+  updateAttacks(dt) {
+    const forming = this.squads.filter((sq) => sq.order && sq.order.kind === 'attack');
+    for (const sq of forming) {
+      const o = sq.order;
+      o.t += dt;
+      const men = sq.members.filter((m) => m.alive && !m.downed && !m.post);
+      if (!men.length) continue;
+      const d = fwdX(sq.team);
+      if (o.phase === 'form') {
+        const formed = men.filter((m) => m.formed).length;
+        o.ready = formed >= men.length * 0.7 || o.t > 14;
+        if (!o.saidForm && formed >= 1 && sq.nco && sq.nco.alive && !sq.nco.downed) {
+          o.saidForm = true;
+          sq.nco.say(this, pick(['Form up on me!', 'Line up, lads!', 'Wait for the whistle!', 'Fix bayonets…']), true);
+        }
+        // Go together with any other section forming up nearby.
+        const mates = forming.filter((q) => q !== sq && q.team === sq.team && q.order.phase === 'form' && Math.abs(q.order.ry - o.ry) < 30);
+        const allReady = o.ready && mates.every((q) => q.order.ready || q.order.t > 22);
+        if (allReady && o.t > 2.5) {
+          for (const q of [sq, ...mates]) {
+            if (!q.order.ready && q.order.t <= 22) continue;
+            q.order.phase = 'charge';
+            q.order.t = 0;
+            const n = q.nco;
+            if (n && n.alive && !n.downed) {
+              n.say(this, BARK.attack, true);
+              const { vol, pan } = this.audioPos(n.x, n.y);
+              this.audio.blow(vol, pan);
+            }
+            for (const m of q.members) if (m.alive) { m.thinkT = rand(0, 0.5); m.fear = Math.max(0, m.fear - 0.1); }
+          }
+        }
+        continue;
+      }
+      // Charging: where the line is, measured forward from the rally point.
+      const ps = men.filter((m) => m.action === 'advance' && !m.pinned).map((m) => (m.x / CELL - o.rx) * d).sort((a, b) => a - b);
+      if (ps.length) o.lineP = ps[Math.floor(ps.length / 2)];
     }
   }
 
@@ -294,7 +385,7 @@ export class Game {
     for (const sq of this.squads) {
       const n = sq.nco;
       if (!sq.order || !n || !n.alive || n.downed) continue;
-      n.say(this, sq.order.kind === 'attack' ? BARK.attack : BARK.move, true);
+      n.say(this, sq.order.kind === 'attack' ? (sq.order.phase === 'form' ? 'Form up, lads!' : BARK.attack) : BARK.move, true);
     }
     this.selected = this.selected && this.selected.alive ? this.selected : null;
   }
@@ -339,6 +430,30 @@ export class Game {
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
+  }
+
+  // Test scene: both front trenches already dug and held; the player's two sections attack.
+  runAssault() {
+    const w = this.world;
+    for (const team of [0, 1]) {
+      const fx = this.frontX(team), pts = [];
+      for (let y = 4, k = 0; y <= GH - 4; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
+      this.issue({ t: 'dig', team, pts, r: 1.05, depth: DEPTH.trench });
+      for (const i of [...w.work[team]]) while (w.dig(i, 1) > 0);
+      const sqs = this.squads.filter((q) => q.team === team);
+      sqs.forEach((sq, k) => {
+        const y = GH * (k ? 0.62 : 0.38) * CELL;
+        for (const m of sq.members) { m.x = (fx + 0.5) * CELL + rand(-2, 2) * CELL; m.y = y + rand(-6, 6) * CELL; }
+        this.assignSlots(sq, (fx + 0.5) * CELL, y, 'move');
+        for (const m of sq.members) { const [x, yy] = w.center(m.slot); m.x = x; m.y = yy; m.slotReached = true; }
+        sq.order = null;
+      });
+    }
+    const mine = this.squads.filter((q) => q.team === 0);
+    mine.forEach((sq) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'attack', x: (this.frontX(1) + 0.5) * CELL, y: GH * 0.45 * CELL }));
+    this.ai[1] = null;
+    this.cam.x = GW * 0.5 * CELL; this.cam.y = GH * 0.5 * CELL;
+    this.clampCam();
   }
 
   // A section down to one or two men joins the nearest other section, so it doesn't sit as a
@@ -402,6 +517,7 @@ export class Game {
     this.updatePosts(dt);
     for (const s of this.soldiers) s.update(dt, this);
     this.melee(dt);
+    this.updateAttacks(dt);
     this.updateSquads(dt);
     this.updateCapture(dt);
     for (const d of this.world.structs) {
@@ -1323,7 +1439,23 @@ export class Game {
       const o = sq.order;
       const from = plan ? this.squadCentre(sq) || o.from : o.from;
       if (!from) continue;
-      drawArrow(ctx, from.x, from.y, o.x, o.y, o.kind === 'attack' ? 'rgba(235,95,70,' : 'rgba(245,238,215,', plan ? 0.9 : 0.35);
+      if (o.kind === 'attack' && o.phase === 'form') {
+        // Walk to the form-up line (dashed), then the charge from there.
+        const rx = (o.rx + 0.5) * CELL, ry = (o.ry + 0.5) * CELL, a = plan ? 0.9 : 0.4;
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = `rgba(245,238,215,${a * 0.7})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(rx, ry); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = `rgba(235,95,70,${a})`;
+        ctx.lineWidth = 3;
+        const h = o.span * 0.5 * CELL;
+        ctx.beginPath(); ctx.moveTo(rx, ry - h); ctx.lineTo(rx, ry + h); ctx.stroke();
+        drawArrow(ctx, rx, ry, o.x, (o.cy + 0.5) * CELL, 'rgba(235,95,70,', a);
+      } else {
+        const ty = o.kind === 'attack' && o.cy !== undefined ? (o.cy + 0.5) * CELL : o.y;
+        drawArrow(ctx, from.x, from.y, o.x, ty, o.kind === 'attack' ? 'rgba(235,95,70,' : 'rgba(245,238,215,', plan ? 0.9 : 0.35);
+      }
     }
     for (const p of this.world.structs) {
       if (p.team !== team || !p.mission) continue;
@@ -1488,6 +1620,7 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
+    if (mode === 'assault') return this.runAssault();
     // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);
     const pts = [];

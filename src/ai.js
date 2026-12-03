@@ -129,8 +129,11 @@ export class AIPlayer {
           n += random() * 2;
           if (n < bestN) { bestN = n; bestY = y; }
         }
-        const sq = ready.sort((a, b) => Math.abs(g.squadCentre(a).y / CELL - bestY) - Math.abs(g.squadCentre(b).y / CELL - bestY))[0];
-        cmd({ t: 'order', squad: sq.id, kind: 'attack', x: (efx + 0.5) * CELL, y: bestY * CELL });
+        ready.sort((a, b) => Math.abs(g.squadCentre(a).y / CELL - bestY) - Math.abs(g.squadCentre(b).y / CELL - bestY));
+        // With men to spare, two sections form up and go over side by side; one always holds the line.
+        const wave = ready.slice(0, ready.length >= 3 ? 2 : 1);
+        for (const sq of wave) cmd({ t: 'order', squad: sq.id, kind: 'attack', x: (efx + 0.5) * CELL, y: bestY * CELL });
+        const sq = wave[0];
         this.attackSquad = sq.id;
         if (g.gunsReady(team).length) cmd({ t: 'barrage', x: (efx + 0.5) * CELL, y: bestY * CELL });
       }

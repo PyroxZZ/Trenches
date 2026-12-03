@@ -38,7 +38,7 @@ export const BARK = {
   crew: ['On the gun!', 'Feed me belts!', 'Ranging…'],
 };
 
-const SPEED = { stroll: 1.2, walk: 2.0, run: 3.9, crawl: 0.6 }; // cells per second
+const SPEED = { stroll: 1.2, walk: 2.0, jog: 3.0, run: 3.9, crawl: 0.6 }; // cells per second
 let nextId = 1;
 export function resetSoldierIds() { nextId = 1; }
 
@@ -99,7 +99,8 @@ export class Soldier {
       case 'help': return this.bandageT > 0 ? 'Bandaging a mate' : 'Running to a wounded mate';
       case 'panic': return 'Panicking!';
       case 'fight': return 'Firing at the enemy';
-      case 'advance': return this.pinned ? 'Pinned down' : 'Attacking';
+      case 'advance': return this.pinned ? 'Pinned down' : this.squad.order && this.squad.order.phase === 'form' ? 'Forming up for the attack' : 'Charging';
+      case 'clear': return 'Clearing the enemy trench';
       case 'move': return 'Moving to position';
       case 'crew': return this.post ? (this.post.type === 'mg' ? 'Manning the machine gun' : 'Crewing the mortar') : 'Crewing';
       case 'idle': {
@@ -170,6 +171,7 @@ export class Soldier {
       case 'panic': this.doPanic(dt, g); break;
       case 'fight': this.doFight(dt, g); break;
       case 'advance': this.doAdvance(dt, g); break;
+      case 'clear': this.doClear(dt, g); break;
       case 'move': this.doMove(dt, g); break;
       case 'crew': this.doCrew(dt, g); break;
       default: this.doIdle(dt, g); break;
@@ -223,6 +225,10 @@ export class Soldier {
     const attacking = ord && ord.kind === 'attack' && !this.arrived;
     const moving = ord && ord.kind === 'move' && this.slot >= 0 && !this.slotReached;
     o.advance = attacking ? 1.05 + 0.3 * this.bravery - 1.1 * Math.max(0, this.fear - 0.45) : -1;
+    // Once in the enemy trench, go along it after anyone still holding it.
+    const inTrench = w.depth[this.cell] > 0.4;
+    this.clearFoe = ord && ord.kind === 'attack' && this.arrived && inTrench ? this.trenchFoe(g) : null;
+    o.clear = this.clearFoe ? 1.0 + 0.3 * this.bravery - 1.0 * Math.max(0, this.fear - 0.4) : -1;
     o.move = moving ? 0.95 - 0.6 * Math.max(0, this.fear - 0.3) : -1;
     o.crew = this.post ? 1.15 - 0.6 * this.fear : -1;
     o.fight = threat && !attacking ? 0.72 + 0.25 * this.bravery - 0.8 * this.fear : -1;
@@ -317,6 +323,21 @@ export class Soldier {
   doAdvance(dt, g) {
     const ord = this.squad.order;
     if (!ord || ord.kind !== 'attack' || this.slot < 0) { this.arrived = true; this.thinkT = 0; return; }
+    // Forming up: get to your place in the line at the rally point, keep low and wait.
+    if (ord.phase === 'form' && this.formSlot >= 0) {
+      if (!this.near(g, this.formSlot, 0.7)) {
+        this.goTo(g, this.formSlot, this.fear > 0.3 || !this.near(g, this.formSlot, 5) ? 'run' : 'jog');
+        this.posture = 'ready';
+        return;
+      }
+      this.formed = true;
+      this.path = null; this.goal = -1;
+      this.posture = 'ready';
+      this.faceGoal = fwd(this.team) === 1 ? 0 : Math.PI;
+      this.stanceGoal = g.world.cover(this.cell) > 0.6 ? 0.95 : 1.1;
+      if (this.foe && this.foeD < RANGE.rifle) this.shootAt(dt, g, 1.4);
+      return;
+    }
     this.posture = 'ready';
     if (this.fear > 0.72) {
       if (!this.pinned) this.say(g, BARK.pinned);
@@ -337,9 +358,61 @@ export class Soldier {
       this.shootAt(dt, g, 1);
       return;
     }
-    if (this.foe && this.foeD < RANGE.rifle * 0.9 && random() < dt * 0.16) { this.pauseT = rand(1.1, 1.8); this.shootT = Math.min(this.shootT, 0.9); return; }
-    if (this.near(g, this.slot, 1.0)) { this.arrived = true; this.path = null; this.thinkT = 0; return; }
-    this.goTo(g, this.slot, 'run', true);
+    if (this.foe && this.foeD < RANGE.rifle * 0.9 && random() < dt * 0.1) { this.pauseT = rand(0.9, 1.4); this.shootT = Math.min(this.shootT, 0.8); return; }
+    if (this.near(g, this.slot, 1.0)) {
+      this.arrived = true; this.path = null; this.thinkT = 0;
+      if (g.world.depth[this.cell] > 0.4 && random() < 0.3) this.say(g, ['In the trench!', 'Clear it out!', 'Get in there!']);
+      return;
+    }
+    // Keep the line: men ahead ease off to a jog or walk, men behind run to catch up.
+    let mode = 'run';
+    if (ord.rx !== undefined) {
+      const p = (this.x / CELL - ord.rx) * fwd(this.team);
+      const ahead = p - ord.lineP;
+      mode = ahead > 2 ? 'jog' : 'run';
+      // The last stretch is a sprint for the trench.
+      const [sx] = g.world.center(this.slot);
+      if (Math.abs(sx - this.x) < CELL * 7) mode = 'run';
+    }
+    this.goTo(g, this.slot, mode, true);
+  }
+
+  // Nearest enemy within reach who is in a trench: the men clear it bay by bay.
+  trenchFoe(g) {
+    const w = g.world;
+    let best = null, bd = 12;
+    for (const e of g.live[1 - this.team]) {
+      if (e.downed) continue;
+      const d = Math.hypot(e.x - this.x, e.y - this.y) / CELL;
+      if (d >= bd || w.depth[e.cell] < 0.4) continue;
+      const [ax, ay] = this.anchor(g);
+      if (Math.hypot(e.x - ax, e.y - ay) / CELL > 16) continue;
+      bd = d; best = e;
+    }
+    return best;
+  }
+
+  doClear(dt, g) {
+    const f = this.clearFoe;
+    if (!f || !f.alive || f.downed) { this.thinkT = 0; return; }
+    this.foe = f;
+    this.foeD = Math.hypot(f.x - this.x, f.y - this.y) / CELL;
+    this.posture = 'ready';
+    if (this.pauseT > 0) {
+      this.pauseT -= dt;
+      this.path = null; this.goal = -1;
+      this.stanceGoal = 0.3;
+      this.shootAt(dt, g, 0.8);
+      return;
+    }
+    // Snap shots round the traverses, then rush in with the bayonet.
+    if (this.foeD > 2.5 && this.foeD < 9 && g.world.lineOpen(this.cell, f.cell) && random() < dt * 0.35) {
+      this.pauseT = rand(0.6, 1.1); this.shootT = Math.min(this.shootT, 0.5); return;
+    }
+    if (random() < dt * 0.08) this.say(g, ['Bomb that bay!', 'Keep going!', 'Round the corner!', 'Clear!']);
+    this.goal = -1;
+    this.goTo(g, f.cell, 'run', true);
+    this.stanceGoal = 0.4;
   }
 
   // Face the foe, come up to aim, fire, duck to work the bolt.

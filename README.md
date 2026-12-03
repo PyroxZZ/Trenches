@@ -55,6 +55,12 @@ Command tools:
 - **Utility AI:** every soldier scores dig, rest, idle, take cover, help the wounded and panic
   a few times a second. The scores depend on his traits (bravery, diligence, steadiness) and
   needs (fear, fatigue).
+- **Attacks:** a section ordered to attack first forms up in a line in its most forward trench
+  near the line of attack (the plan shows a dashed route and a red form-up bar). When most men are
+  in place, and any other section forming up nearby is ready too, the sergeant blows his whistle
+  and they go over together. Men keep a ragged line, the ones ahead easing to a jog, then sprint the
+  last stretch, jump into the enemy trench and clear it along its length. Two sections sent at
+  the same point attack side by side.
 - **Merging:** at the end of each day, a section down to one or two men joins the nearest other
   section, so the section cap doesn't fill up with scraps and reinforcements keep coming.
 - **Sergeants:** each section of 9 has an NCO who gives orders, calms his men, and calls cover and
@@ -87,6 +93,7 @@ URL parameters for quick testing:
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
 - `?map=medium` (140×80) and `?map=large` (240×120) give bigger fields; the default is a small 100×60 test map.
+- `?demo=assault` sets up two manned trench lines with your two sections ordered to attack.
 - `?seed=7` fixes the random seed so a battle replays the same way.
 - `?debug` prints a summary of both sides, structures, sections and the command log.
 - `?zoom=4` sets the camera zoom.

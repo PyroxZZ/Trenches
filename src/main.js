@@ -29,7 +29,7 @@ if (q.has('debug')) {
     acts: l.filter((s) => s.alive).reduce((a, s) => ((a[s.action] = (a[s.action] || 0) + 1), a), {}) });
   pre.textContent = 'TURN ' + game.turn + ' ' + game.phase + ' winner ' + game.winner + '\nT0 ' + JSON.stringify(sum(team(0))) + '\nT1 ' + JSON.stringify(sum(team(1))) +
     '\nSTRUCTS ' + JSON.stringify(game.world.structs.map((d) => ({ type: d.type, team: d.team, x0: d.x0, y0: d.y0, complete: d.complete, hp: +d.hp.toFixed(2), crew: d.crew.length, done: d.cells.filter((c) => game.world.depth[c] >= game.world.target[c] - 0.04).length + '/' + d.cells.length, work: d.cells.filter((c) => game.world.work[d.team].has(c)).length }))) +
-    '\nSQUADS ' + JSON.stringify(game.squads.map((s) => ({ name: s.name, order: s.order && s.order.kind, able: s.members.filter((m) => m.alive && !m.downed).length }))) +
+    '\nSQUADS ' + JSON.stringify(game.squads.map((s) => ({ name: s.name, order: s.order && s.order.kind, phase: s.order && s.order.phase, formed: s.members.filter((m) => m.formed).length, fd: s.members.filter((m) => m.alive && m.formSlot >= 0).map((m) => { const [x, y] = game.world.center(m.formSlot); return Math.round(Math.hypot(x - m.x, y - m.y) / 8 * 10) / 10 + (m.path ? 'p' : '') + m.action[0]; }).join(' '), xs: s.members.filter((m) => m.alive && !m.downed).map((m) => Math.round(m.x / 8)).sort((a, b) => a - b).join(','), able: s.members.filter((m) => m.alive && !m.downed).length }))) +
     '\nLOG ' + JSON.stringify(game.log.map((c) => c.turn + ':' + c.team + ':' + c.t + (c.kind ? '/' + c.kind : '')));
   document.body.appendChild(pre);
 }
