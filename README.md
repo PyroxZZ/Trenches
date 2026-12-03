@@ -1,8 +1,15 @@
 # Trenches
 
-A top-down trench-building game prototype for iPad and tablets, playable as a PWA.
-You draw trenches with an Apple Pencil (or a finger). Your soldiers dig them out,
-build up the parapet, take cover, help each other, and react to shelling.
+A top-down trench warfare game for iPad and tablets, playable as a PWA.
+Your line is on the left, the enemy's on the right. Every turn has two halves:
+
+- **Night (plan):** time stops. With an Apple Pencil or finger you draw trenches, place dugouts,
+  machine-gun posts and mortars, send sections to move or attack, mark mortar targets and call barrages.
+- **Day (resolve):** press **End night** and both sides' orders play out together for 40 seconds.
+
+Take the enemy HQ (hold it with no defenders nearby for 8 seconds) or wipe out their men to win.
+The computer opponent gives orders through the same commands as you, so a human can later take
+its seat for 1v1 (or 2v2) multiplayer.
 
 ## Play it
 
@@ -26,14 +33,22 @@ When you push changes, close the app fully and reopen it to get the new version.
 | Tap a soldier | Shows his name, traits, what he's doing, health, fear and fatigue |
 | Mouse | Left button draws, right button drags, wheel zooms |
 
-Tools: **Trench** (full fire trench), **Shallow** (crawl trench, quick to dig),
-**Dugout** (deep shelter that gets a roof when finished), **Erase** (removes unfinished
-chalk lines), and **Move** (pan only). **Swap** puts the toolbars on the other side for left-handed players.
+Build tools: **Trench** (full fire trench), **Shallow** (crawl trench, quick to dig),
+**Dugout** (deep shelter), **MG post** (covers the front with machine-gun fire, crewed by two men),
+**Mortar** (lobs rounds up to 100 cells), and **Erase** (removes unfinished chalk lines).
+
+Command tools:
+- **Orders:** draw an arrow starting on one of your sections. End it in your lines to move there, or
+  across no man's land (or on the enemy) to attack. Attack arrows are red.
+- **Fire:** tap a point. Every mortar in range fires on it next day, walking its rounds in.
+- **Barrage:** tap a point for a heavy artillery barrage. You get a new one every three turns.
+
+**Look** pans only. **Swap** puts the toolbars on the other side for left-handed players.
 
 ## What's in the prototype
 
 - **Digging:** soldiers claim chalked cells, dig them out with a full shovel animation and
-  throw the dirt north onto the parapet. They extend existing trench rather than starting
+  throw the dirt forward onto the parapet facing the enemy. They extend existing trench rather than starting
   random holes, and spread out along the line.
 - **Utility AI:** every soldier scores dig, rest, idle, take cover, help the wounded and panic
   a few times a second. The scores depend on his traits (bravery, diligence, steadiness) and
@@ -45,6 +60,10 @@ chalk lines), and **Move** (pan only). **Swap** puts the toolbars on the other s
 - **Artillery:** shells collapse trench walls (the chalk comes back, so men re-dig), make craters,
   and wound or kill. Shrapnel carries along straight open trench but is stopped by bends, so
   zigzags save lives. Dugouts protect until they take too many hits.
+- **Combat:** riflemen pick the most exposed target in range, come up on the fire step to shoot and
+  duck to reload. Near misses frighten men; frightened men keep their heads down. Attackers run
+  forward, stop to fire, and go to ground when pinned. MG posts fire bursts across their arc,
+  mortars range in on their targets, and men who meet in a trench fight hand to hand.
 - **Wounded:** downed men call for a medic and crawl to cover. Mates run over and bandage them,
   and they limp on afterwards. Untreated wounded can bleed out.
 
@@ -52,10 +71,12 @@ chalk lines), and **Move** (pan only). **Swap** puts the toolbars on the other s
 
 URL parameters for quick testing:
 
-- `?demo` sets up a sample trench line with a dugout.
-- `?demo=barrage` does the same and starts a barrage.
-- `?ff=60` fast-forwards 60 seconds of simulation.
-- `?bar=5` starts a barrage, then fast-forwards 5 seconds.
+- `?demo` adds an MG post, a mortar and a trench to your line.
+- `?demo=attack` also orders 1st Section to attack behind a barrage.
+- `?ff=20` ends the first night and plays 20 seconds of the day.
+- `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
+- `?seed=7` fixes the random seed so a battle replays the same way.
+- `?debug` prints a summary of both sides, structures, sections and the command log.
 - `?zoom=4` sets the camera zoom.
 - `?nosw` skips the service worker.
 
@@ -71,12 +92,13 @@ index.html        page and UI markup
 styles.css
 sw.js             network-first service worker (offline support)
 src/main.js       entry point
-src/game.js       loop, camera, artillery, squads, rendering
+src/game.js       turns, commands, combat, MG/mortar posts, artillery, squads, rendering
+src/ai.js         computer opponent (issues the same commands as a player)
 src/soldier.js    soldier AI (utility scoring, actions, movement)
 src/drawSoldier.js procedural soldier animation
-src/world.js      dig grid: depth, blueprint, spoil, craters, dugouts
+src/world.js      dig grid: depth, blueprint, owner, spoil, craters, structures
 src/terrain.js    ground rendering (redraws only changed cells): parapet sandbags, duckboards, stakes, puddles
-src/art.js        sandbags and dugout artwork (cached per dugout)
+src/art.js        sandbags, dugout and gun-pit artwork (cached)
 src/path.js       A* pathfinding
 src/input.js      Pencil, touch, mouse and pinch handling
 src/effects.js    particles

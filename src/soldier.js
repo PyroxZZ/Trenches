@@ -1,9 +1,10 @@
 // Soldier AI. Each man has a personality (bravery, diligence, steadiness), needs (fear, fatigue)
-// and picks what to do with utility scoring a few times a second. Actions then drive movement,
-// posture and animation state. Small behaviours (glancing around, flinching, ducking at a whistle,
+// and picks what to do with utility scoring a few times a second: carry out his squad's order,
+// fight, dig, crew a weapon, take cover, help the wounded, rest, or idle. Actions drive movement,
+// posture and animation. Small behaviours (glancing around, flinching, ducking at a whistle,
 // chatting, smoking) are what make them feel alive.
-import { CELL, GW, GH, WORLD_W, WORLD_H, NO_MANS_LAND } from './config.js';
-import { clamp, rand, pick, angDiff, turnToward, damp } from './util.js';
+import { CELL, GW, GH, WORLD_W, WORLD_H, RANGE, fwd } from './config.js';
+import { clamp, rand, pick, random, angDiff, turnToward, damp } from './util.js';
 
 const SURNAMES = ['Baker', 'Hughes', 'Miller', 'Novak', 'Dubois', 'Walsh', 'Carter', 'Fischer', 'Reid', 'Kowalski', 'Hart', 'Bell',
   'Moreau', 'Price', 'Doyle', 'Shaw', 'Ward', 'Lang', 'Ellis', 'Kerr', 'Brooks', 'Hale', 'Quinn', 'Rossi', 'Grant', 'Mason',
@@ -28,16 +29,25 @@ export const BARK = {
   newNco: ["I'm in charge now! On me!", 'Right — follow me, lads!'],
   manDown: ['Man down!', 'No!', 'They got him!'],
   stopPanic: ['Get back here!', 'Hold your ground!'],
+  move: ['Move out!', 'On me, lads!', 'This way!'],
+  attack: ['Over the top!', 'Fix bayonets!', 'Go, go, go!', 'Follow me!'],
+  spotted: ['Enemy!', 'Movement out front!', 'There they are!', 'Contact!'],
+  fire: ['Fire!', 'Give them hell!', 'Pick your targets!'],
+  pinned: ["We're pinned!", 'Keep down!', "Can't move!"],
+  taken: ['Trench is ours!', 'Hold this line!', 'Dig in here!'],
+  crew: ['On the gun!', 'Feed me belts!', 'Ranging…'],
 };
 
 const SPEED = { stroll: 1.2, walk: 2.0, run: 3.9, crawl: 0.6 }; // cells per second
 let nextId = 1;
+export function resetSoldierIds() { nextId = 1; }
 
 export class Soldier {
   constructor(x, y, squad, isNCO) {
     this.id = nextId++;
+    this.team = squad.team;
     this.x = x; this.y = y; this.vx = 0; this.vy = 0; this.kx = 0; this.ky = 0;
-    this.angle = -Math.PI / 2 + rand(-0.4, 0.4);
+    this.angle = fwd(this.team) + rand(-0.4, 0.4);
     this.faceGoal = this.angle;
     this.headAng = this.angle;
     this.glanceOff = 0; this.glanceT = rand(0.5, 2);
@@ -46,8 +56,9 @@ export class Soldier {
     this.bravery = rand(0.3, 1);
     this.diligence = rand(0.5, 1);
     this.steadiness = rand(0.35, 1);
+    this.marksman = rand(0.7, 1.3);
     if (isNCO) { this.bravery = Math.max(this.bravery, 0.8); this.steadiness = Math.max(this.steadiness, 0.8); }
-    this.smoker = Math.random() < 0.45;
+    this.smoker = random() < 0.45;
     this.health = 1; this.fatigue = rand(0, 0.15); this.fear = 0;
     this.alive = true; this.downed = false; this.bleed = 0;
     this.action = 'idle'; this.sub = null; this.thinkT = rand(0.1, 0.8);
@@ -57,9 +68,12 @@ export class Soldier {
     this.flinch = 0; this.duckT = 0; this.pendingDuck = 0; this.duckDur = 1;
     this.lookAt = null; this.lookT = 0;
     this.bark = null; this.barkT = 0; this.barkCD = rand(1, 5);
-    this.fallT = 1; this.fallSpin = 0; this.seed = Math.random();
+    this.fallT = 1; this.fallSpin = 0; this.seed = random();
     this.helping = null; this.helper = null; this.bandageT = 0; this.limpT = 0;
     this.inDugout = -1; this.cell = 0; this.smoking = false; this.crawled = false;
+    // Orders and combat
+    this.slot = -1; this.slotReached = true; this.arrived = true; this.pinned = false; this.pauseT = 0;
+    this.post = null; this.foe = null; this.foeD = 1e9; this.shootT = rand(0.5, 2); this.exposed = false;
   }
 
   get rank() { return this.isNCO ? 'Sgt.' : 'Pte.'; }
@@ -69,6 +83,7 @@ export class Soldier {
     if (this.bravery > 0.8) t.push('Brave'); else if (this.bravery < 0.45) t.push('Nervous');
     if (this.diligence > 0.88) t.push('Hard worker'); else if (this.diligence < 0.6) t.push('Idler');
     if (this.steadiness > 0.85) t.push('Steady'); else if (this.steadiness < 0.5) t.push('Jumpy');
+    if (this.marksman > 1.15) t.push('Good shot');
     if (this.smoker) t.push('Smoker');
     return t.join(', ') || 'Ordinary';
   }
@@ -82,9 +97,13 @@ export class Soldier {
       case 'cover': return this.inDugout >= 0 ? 'Sheltering in dugout' : 'Taking cover';
       case 'help': return this.bandageT > 0 ? 'Bandaging a mate' : 'Running to a wounded mate';
       case 'panic': return 'Panicking!';
+      case 'fight': return 'Firing at the enemy';
+      case 'advance': return this.pinned ? 'Pinned down' : 'Attacking';
+      case 'move': return 'Moving to position';
+      case 'crew': return this.post ? (this.post.type === 'mg' ? 'Manning the machine gun' : 'Crewing the mortar') : 'Crewing';
       case 'idle': {
         const k = this.sub && this.sub.kind;
-        return { chat: 'Chatting', smoke: 'Having a smoke', check: 'Checking his rifle', wander: 'Moving about', gather: 'Rejoining section' }[k] || 'Looking around';
+        return { chat: 'Chatting', smoke: 'Having a smoke', check: 'Checking his rifle', wander: 'Moving about', back: 'Returning to position' }[k] || 'Holding position';
       }
     }
     return this.action;
@@ -116,15 +135,15 @@ export class Soldier {
 
     this.cell = w.cellOf(this.x, this.y);
     const sh = w.shelterAt(this.cell);
-    this.inDugout = sh ? sh.id : -1;
+    this.inDugout = sh && sh.team === this.team ? sh.id : -1;
     const cov = w.cover(this.cell);
 
-    // Fear wears off: faster for steady men, near the sergeant, under cover, and when the guns stop.
+    // Fear wears off: faster for steady men, near the sergeant, under cover, and when it's quiet.
     let calm = 0.035 * this.steadiness;
     if (g.ncoNear(this)) calm *= 1.8;
     if (cov > 0.6) calm *= 1.5;
     if (this.inDugout >= 0) calm *= 2.2;
-    if (g.barrage.active) calm *= 0.35;
+    calm *= 1 - Math.min(0.7, g.dangerAtCell(this.cell) * 0.6);
     this.fear = Math.max(0, this.fear - calm * dt);
     if (this.limpT > 0) this.limpT -= dt;
 
@@ -134,26 +153,30 @@ export class Soldier {
       this.pendingDuck -= dt;
       if (this.pendingDuck <= 0) {
         this.duckT = this.duckDur;
-        if (Math.random() < 0.35) this.say(g, BARK.incoming);
+        if (random() < 0.35) this.say(g, BARK.incoming);
       }
     }
 
     this.thinkT -= dt;
-    if (this.thinkT <= 0) { this.think(g); this.thinkT = rand(0.35, 0.75); }
+    if (this.thinkT <= 0) { this.think(g); this.thinkT = rand(0.35, 0.7); }
 
-    this.posture = 'stand'; this.stanceGoal = 0; this.digging = false; this.smoking = false;
+    this.posture = 'stand'; this.stanceGoal = 0; this.digging = false; this.smoking = false; this.exposed = false;
     switch (this.action) {
       case 'dig': this.doDig(dt, g); break;
       case 'rest': this.doRest(dt, g); break;
       case 'cover': this.doCover(dt, g); break;
       case 'help': this.doHelp(dt, g); break;
       case 'panic': this.doPanic(dt, g); break;
+      case 'fight': this.doFight(dt, g); break;
+      case 'advance': this.doAdvance(dt, g); break;
+      case 'move': this.doMove(dt, g); break;
+      case 'crew': this.doCrew(dt, g); break;
       default: this.doIdle(dt, g); break;
     }
 
     let sg = this.stanceGoal;
-    if (this.path && this.moveMode === 'run' && this.fear > 0.35) sg = Math.max(sg, 0.85);
-    if (this.duckT > 0) { this.duckT -= dt; sg = 2; }
+    if (this.path && this.moveMode === 'run' && this.fear > 0.35 && sg < 0.85) sg = 0.85;
+    if (this.duckT > 0) { this.duckT -= dt; sg = Math.max(sg, this.action === 'crew' ? 1.2 : 2); }
     this.stance = damp(this.stance, sg, 6, dt);
 
     this.updateMove(dt, g);
@@ -162,17 +185,45 @@ export class Soldier {
   }
 
   // ---------------------------------------------------------------- decision making
+  scanFoe(g) {
+    const foes = g.live[1 - this.team];
+    let best = null, bs = 1e9;
+    for (const f of foes) {
+      if (f.inDugout >= 0) continue;
+      const d = Math.hypot(f.x - this.x, f.y - this.y) / CELL;
+      if (d > RANGE.rifle) continue;
+      const e = g.exposure(f);
+      if (e <= 0.02) continue;
+      const s = d / (0.25 + e);
+      if (s < bs) { bs = s; best = f; }
+    }
+    const had = this.foe;
+    this.foe = best;
+    this.foeD = best ? Math.hypot(best.x - this.x, best.y - this.y) / CELL : 1e9;
+    if (best && !had && random() < 0.4) this.say(g, BARK.spotted);
+  }
+
   think(g) {
     const w = g.world;
+    const sq = this.squad, ord = sq.order;
+    this.scanFoe(g);
     const o = {};
-    o.dig = w.work.size
-      ? 0.55 * this.diligence * (1 - 0.8 * this.fatigue) * (1 - 1.25 * this.fear) * (this.isNCO ? 0.45 : 1) + (this.squad.order === 'dig' ? 0.12 : 0)
+    const threat = !!this.foe;
+    const attacking = ord && ord.kind === 'attack' && !this.arrived;
+    const moving = ord && ord.kind === 'move' && this.slot >= 0 && !this.slotReached;
+    o.advance = attacking ? 1.05 + 0.3 * this.bravery - 1.1 * Math.max(0, this.fear - 0.45) : -1;
+    o.move = moving ? 0.95 - 0.6 * Math.max(0, this.fear - 0.3) : -1;
+    o.crew = this.post ? 1.15 - 0.6 * this.fear : -1;
+    o.fight = threat && !attacking ? 0.72 + 0.25 * this.bravery - 0.8 * this.fear : -1;
+    const enemyNear = this.foe && this.foeD < RANGE.rifle * 0.85;
+    o.dig = w.work[this.team].size && !enemyNear && !attacking
+      ? 0.55 * this.diligence * (1 - 0.8 * this.fatigue) * (1 - 1.25 * this.fear) * (this.isNCO ? 0.45 : 1) + (sq.call === 'dig' ? 0.12 : 0)
       : -1;
-    o.rest = this.fatigue > 0.4 ? (this.fatigue - 0.32) * 1.4 : 0;
+    o.rest = this.fatigue > 0.4 && !threat ? (this.fatigue - 0.32) * 1.4 : 0;
     o.idle = 0.2;
-    o.cover = this.fear > 0.18 ? this.fear * 1.35 + (this.squad.order === 'cover' ? 0.25 : 0) + (g.barrage.active ? 0.15 : 0) : 0;
+    o.cover = this.fear > 0.18 ? (this.fear * 1.35 + g.dangerAtCell(this.cell) * 0.4) * (attacking ? 0.8 : 1) : 0;
     const wnd = this.findWounded(g);
-    o.help = wnd ? 0.85 * this.bravery * (1 - 0.55 * this.fear) : -1;
+    o.help = wnd ? 0.85 * this.bravery * (1 - 0.55 * this.fear) - (threat ? 0.15 : 0) : -1;
     o.panic = this.fear > 0.8 ? (this.fear - 0.78) * 6 * (1 - this.bravery) : 0;
     if (o[this.action] !== undefined) o[this.action] += 0.12; // stick with the current job a little
 
@@ -187,6 +238,7 @@ export class Soldier {
     if (a === 'help') { this.helping = wnd; wnd.helper = this; this.bandageT = 0; this.say(g, BARK.help); }
     else if (a === 'cover') { if (this.fear > 0.45 && !this.isNCO) this.say(g, BARK.incoming); }
     else if (a === 'panic') this.say(g, BARK.panic, true);
+    else if (a === 'fight' && this.isNCO) this.say(g, BARK.fire);
   }
 
   leaveAction(g) {
@@ -203,13 +255,19 @@ export class Soldier {
     this.digCell = -1;
   }
 
+  // Centre of the area this man is meant to be in.
+  anchor(g) {
+    if (this.slot >= 0) return g.world.center(this.slot);
+    return [this.x, this.y];
+  }
+
   // ---------------------------------------------------------------- movement helpers
-  goTo(g, i, mode) {
+  goTo(g, i, mode, direct) {
     if (mode) this.moveMode = mode;
     if (i === this.goal && (this.path || this.near(g, i, 0.6))) return;
     this.goal = i;
     const start = g.world.cellOf(this.x, this.y);
-    this.path = g.findPath(start, i, this.fear > 0.35);
+    this.path = g.findPath(start, i, !direct && this.fear > 0.35);
     this.pathI = 0;
   }
 
@@ -220,7 +278,6 @@ export class Soldier {
 
   // Best cell within radius by score(i) minus distance and crowding.
   findSpot(g, radius, score) {
-    const w = g.world;
     const cx = this.cell % GW, cy = (this.cell / GW) | 0;
     let best = -1, bs = -1e9;
     for (let y = Math.max(0, cy - radius); y <= Math.min(GH - 1, cy + radius); y++) {
@@ -232,12 +289,106 @@ export class Soldier {
         if (s > bs) { bs = s; best = i; }
       }
     }
-    void w;
     this.lastSpotScore = bs;
     return best;
   }
 
-  // ---------------------------------------------------------------- actions
+  // ---------------------------------------------------------------- order actions
+  doMove(dt, g) {
+    if (this.slot < 0 || this.near(g, this.slot, 0.7)) {
+      this.slotReached = true; this.path = null; this.thinkT = 0;
+      return;
+    }
+    this.goTo(g, this.slot, this.fear > 0.3 ? 'run' : 'walk');
+    if (this.fear > 0.3) this.posture = 'ready';
+  }
+
+  doAdvance(dt, g) {
+    const ord = this.squad.order;
+    if (!ord || ord.kind !== 'attack' || this.slot < 0) { this.arrived = true; this.thinkT = 0; return; }
+    this.posture = 'ready';
+    if (this.fear > 0.72) {
+      if (!this.pinned) this.say(g, BARK.pinned);
+      this.pinned = true;
+    }
+    if (this.fear < 0.45) this.pinned = false;
+    if (this.pinned) {
+      this.path = null; this.goal = -1;
+      this.stanceGoal = 2;
+      this.shootAt(dt, g, 1.6);
+      return;
+    }
+    if (this.pauseT > 0) {
+      // Stop, take a knee, fire a round, move on.
+      this.pauseT -= dt;
+      this.path = null; this.goal = -1;
+      this.stanceGoal = 0.6;
+      this.shootAt(dt, g, 1);
+      return;
+    }
+    if (this.foe && this.foeD < 32 && random() < dt * 0.16) { this.pauseT = rand(1.1, 1.8); this.shootT = Math.min(this.shootT, 0.9); return; }
+    if (this.near(g, this.slot, 1.0)) { this.arrived = true; this.path = null; this.thinkT = 0; return; }
+    this.goTo(g, this.slot, 'run', true);
+  }
+
+  // Face the foe, come up to aim, fire, duck to work the bolt.
+  shootAt(dt, g, slow) {
+    const f = this.foe;
+    if (!f || !f.alive || f.downed) return;
+    this.faceGoal = Math.atan2(f.y - this.y, f.x - this.x);
+    this.lookAt = f; this.lookT = 0.3;
+    this.shootT -= dt;
+    const aiming = this.shootT < 0.9;
+    this.posture = aiming ? 'aim' : 'ready';
+    this.exposed = aiming;
+    if (this.shootT <= 0) {
+      g.rifleShot(this, f);
+      this.shootT = rand(1.8, 3.0) * (1 + this.fear * 0.8) * slow;
+    }
+  }
+
+  doFight(dt, g) {
+    const w = g.world;
+    const f = this.foe;
+    if (!f || !f.alive || f.downed) { this.thinkT = 0; return; }
+    if (!this.sub) {
+      this.sub = { spot: -1 };
+      const cov = w.cover(this.cell);
+      if (cov < 0.6) {
+        const c = this.findSpot(g, 4, (i) => w.cover(i) * 4 - (w.structAt(i) ? 3 : 0));
+        if (c >= 0 && w.cover(c) > cov + 0.3) this.sub.spot = c;
+      }
+    }
+    if (this.sub.spot >= 0 && !this.near(g, this.sub.spot, 0.6)) {
+      this.goTo(g, this.sub.spot, 'run');
+      this.posture = 'ready';
+      return;
+    }
+    this.path = null;
+    const cov = w.cover(this.cell);
+    const aiming = this.shootT < 0.9;
+    // Deep trench: up on the fire step to shoot, down to reload. Shallow: kneel. Open: prone.
+    if (cov > 0.7) this.stanceGoal = aiming ? 0 : 0.95;
+    else if (cov > 0.35) this.stanceGoal = aiming ? 0.5 : 1;
+    else this.stanceGoal = 2;
+    this.shootAt(dt, g, 1);
+  }
+
+  doCrew(dt, g) {
+    const p = this.post;
+    if (!p || !p.complete || !g.world.structs.includes(p)) { this.post = null; this.thinkT = 0; return; }
+    const k = p.crew.indexOf(this);
+    if (k < 0) { this.post = null; this.thinkT = 0; return; }
+    const cell = g.postCell(p, k);
+    if (!this.near(g, cell, 0.5)) { this.goTo(g, cell, this.fear > 0.3 ? 'run' : 'walk'); this.posture = 'ready'; return; }
+    this.path = null;
+    this.faceGoal = p.aim;
+    if (p.type === 'mg' && k === 0) { this.posture = 'mg'; this.stanceGoal = 1.05; this.exposed = p.burst > 0; }
+    else if (p.type === 'mortar' && k === 0) { this.posture = 'mortar'; this.stanceGoal = 0.9; }
+    else { this.posture = 'ready'; this.stanceGoal = 1; }
+  }
+
+  // ---------------------------------------------------------------- work and rest
   doDig(dt, g) {
     const w = g.world;
     if (this.digCell < 0 || !w.isWork(this.digCell) || w.claim[this.digCell] !== this.id) {
@@ -255,7 +406,7 @@ export class Soldier {
     if (sp >= 0) {
       const [sx, sy] = w.center(sp);
       this.faceGoal = Math.atan2(sy - this.y, sx - this.x);
-    } else this.faceGoal = -Math.PI / 2;
+    } else this.faceGoal = fwd(this.team);
 
     if (this.duckT > 0) return;
     this.digging = true;
@@ -265,16 +416,15 @@ export class Soldier {
     const prev = this.digT;
     const t = prev + dt * rate;
     if (prev < 0.62 && t >= 0.62) {
-      const got = w.dig(this.digCell, 0.13 * (0.85 + 0.3 * this.diligence));
+      const got = w.dig(this.digCell, 0.15 * (0.85 + 0.3 * this.diligence));
       const a = this.angle;
       const bx = this.x + Math.cos(a) * 8, by = this.y + Math.sin(a) * 8;
       let tx, ty;
-      if (sp >= 0) { [tx, ty] = w.center(sp); tx += rand(-3, 3); ty += rand(-3, 3); }
-      else { tx = bx + Math.cos(a) * 10; ty = by + Math.sin(a) * 10; }
+      if (sp >= 0) { [tx, ty] = w.center(sp); } else { tx = bx + Math.cos(a) * 10; ty = by + Math.sin(a) * 10; }
       g.fx.dirtThrow(bx, by, tx, ty, got > 0.05 ? 6 : 3);
       this.fatigue = Math.min(1, this.fatigue + 0.011 * (1.25 - 0.4 * this.steadiness));
       g.sfxDig(this);
-      if (Math.random() < 0.025) this.say(g, BARK.dig);
+      if (random() < 0.025) this.say(g, BARK.dig);
     }
     this.digT = t % 1;
   }
@@ -282,17 +432,20 @@ export class Soldier {
   pickWork(g) {
     const w = g.world;
     const cx = this.x / CELL, cy = this.y / CELL;
+    const [ax, ay] = this.anchor(g);
+    const acx = ax / CELL, acy = ay / CELL;
     let best = -1, bs = 1e9;
-    for (const i of w.work) {
+    for (const i of w.work[this.team]) {
       const cl = w.claim[i];
       if (cl >= 0 && cl !== this.id) continue;
       const x = i % GW, y = (i / GW) | 0;
-      let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
-      // Extend existing diggings rather than starting fresh holes everywhere.
+      // Work near the squad's position; far-off jobs are for other squads.
+      const da = Math.hypot(x + 0.5 - acx, y + 0.5 - acy);
+      if (da > 32) continue;
+      let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) + da * 0.3;
       const dugNb = (x > 0 && w.depth[i - 1] > 0.15) || (x < GW - 1 && w.depth[i + 1] > 0.15) ||
         (y > 0 && w.depth[i - GW] > 0.15) || (y < GH - 1 && w.depth[i + GW] > 0.15) || w.depth[i] > 0.15;
       if (!dugNb) s += 3;
-      // Spread out along the line.
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const xx = x + dx, yy = y + dy;
         if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
@@ -314,7 +467,7 @@ export class Soldier {
         if (c >= 0) spot = c;
       }
       this.sub = { spot };
-      if (Math.random() < 0.4) this.say(g, BARK.rest);
+      if (random() < 0.4) this.say(g, BARK.rest);
     }
     if (!this.near(g, this.sub.spot, 0.7)) { this.goTo(g, this.sub.spot, 'stroll'); return; }
     this.path = null;
@@ -330,13 +483,13 @@ export class Soldier {
     const s = this.sub;
     switch (s.kind) {
       case 'wander':
-      case 'gather':
+      case 'back':
         if (s.spot >= 0 && !this.near(g, s.spot, 0.7)) this.goTo(g, s.spot, 'stroll');
         else { this.path = null; s.kind = 'look'; s.t = rand(2, 5); }
         break;
       case 'chat': {
         const p = s.who;
-        if (!p.alive || p.downed || p.action === 'cover' || p.action === 'dig') { s.t = 0; break; }
+        if (!p.alive || p.downed || p.action !== 'idle' && p.action !== 'rest') { s.t = 0; break; }
         const d = Math.hypot(p.x - this.x, p.y - this.y);
         if (d > CELL * 1.7) this.goTo(g, g.world.cellOf(p.x, p.y), 'stroll');
         else {
@@ -345,37 +498,38 @@ export class Soldier {
           this.lookAt = p; this.lookT = 0.5;
           if (!p.path) p.faceGoal = Math.atan2(this.y - p.y, this.x - p.x);
           p.lookAt = this; p.lookT = 0.5;
-          if (Math.random() < dt * 0.22) this.say(g, BARK.chat);
+          if (random() < dt * 0.22) this.say(g, BARK.chat);
         }
         break;
       }
       case 'smoke': this.smoking = true; this.smokeFx(dt, g); break;
       case 'check': this.posture = 'check'; break;
-      default: break;
+      default:
+        // Holding position: face the enemy most of the time.
+        if (!this.path && random() < dt * 0.3) this.faceGoal = fwd(this.team) + rand(-0.6, 0.6);
+        break;
     }
   }
 
   chooseIdle(g) {
     const w = g.world;
-    const nmlY = GH * NO_MANS_LAND;
-    const opts = [['look', 3], ['wander', 2.2], ['check', 0.8]];
+    const [ax, ay] = this.anchor(g);
+    const far = Math.hypot(ax - this.x, ay - this.y) > CELL * 5;
+    this.sub = { kind: 'look', t: rand(3, 7), spot: -1 };
+    if (far && this.slot >= 0) { this.sub = { kind: 'back', t: 15, spot: this.slot }; return; }
+    const opts = [['look', 3], ['wander', 1.6], ['check', 0.8]];
     if (this.smoker) opts.push(['smoke', 1.8]);
     const mate = this.findChatMate(g);
     if (mate) opts.push(['chat', 2.5]);
-    const nco = this.squad.nco;
-    if (nco && nco !== this && nco.alive && !nco.downed && Math.hypot(nco.x - this.x, nco.y - this.y) > CELL * 14) opts.push(['gather', 6]);
     let tot = 0;
     for (const o of opts) tot += o[1];
-    let r = Math.random() * tot, kind = 'look';
+    let r = random() * tot, kind = 'look';
     for (const o of opts) { r -= o[1]; if (r <= 0) { kind = o[0]; break; } }
-
-    this.sub = { kind, t: rand(3, 7), spot: -1 };
+    this.sub.kind = kind;
     if (kind === 'wander') {
-      this.sub.spot = this.findSpot(g, 8, (i) => w.cover(i) * 1.5 + Math.random() - (w.isWork(i) ? 2 : 0) - ((i / GW | 0) < nmlY ? 20 : 0));
+      const acx = ax / CELL, acy = ay / CELL;
+      this.sub.spot = this.findSpot(g, 6, (i) => w.cover(i) * 1.5 + random() - (w.isWork(i) ? 2 : 0) - Math.hypot((i % GW) - acx, ((i / GW) | 0) - acy) * 0.4);
       this.sub.t = 12;
-    } else if (kind === 'gather') {
-      this.sub.spot = w.cellOf(nco.x + rand(-20, 20), nco.y + rand(-14, 14));
-      this.sub.t = 15;
     } else if (kind === 'chat') {
       this.sub.who = mate;
       this.sub.t = rand(6, 12);
@@ -385,8 +539,8 @@ export class Soldier {
 
   findChatMate(g) {
     const c = [];
-    for (const s of g.soldiers) {
-      if (s === this || !s.alive || s.downed) continue;
+    for (const s of g.live[this.team]) {
+      if (s === this) continue;
       if (s.action !== 'idle' && s.action !== 'rest') continue;
       if (Math.hypot(s.x - this.x, s.y - this.y) < CELL * 10) c.push(s);
     }
@@ -395,18 +549,18 @@ export class Soldier {
 
   smokeFx(dt, g) {
     const c = (g.time + this.seed * 7) % 5;
-    if (c > 1.3 && c < 2.6 && Math.random() < dt * 3) {
+    if (c > 1.3 && c < 2.6 && random() < dt * 3) {
       g.fx.puff(this.x + Math.cos(this.headAng) * 2.5, this.y + Math.sin(this.headAng) * 2.5);
     }
   }
 
+  // ---------------------------------------------------------------- shelter
   doCover(dt, g) {
     const w = g.world;
     if (!this.sub) this.sub = { spot: this.findCover(g), re: rand(3, 5) };
     this.sub.re -= dt;
     if (this.sub.re <= 0) {
       this.sub.re = rand(3, 5);
-      // Not in a dugout yet: look again (a dugout may have been finished, freed up, or we got more scared).
       if (this.inDugout < 0) this.sub.spot = this.findCover(g);
     }
     const spot = this.sub.spot;
@@ -422,14 +576,14 @@ export class Soldier {
     else if (cov > 0.75) this.stanceGoal = 0.95;
     else if (cov > 0.35) this.stanceGoal = 1.1;
     else this.stanceGoal = 2;
-    if (this.inDugout < 0) this.faceGoal = -Math.PI / 2 + (this.seed - 0.5) * 0.8;
+    if (this.inDugout < 0) this.faceGoal = fwd(this.team) + (this.seed - 0.5) * 0.8;
   }
 
   findCover(g) {
     const w = g.world;
     let best = -1, bs = -1e9;
-    for (const d of w.dugouts) {
-      if (!d.complete) continue;
+    for (const d of w.structs) {
+      if (!d.complete || d.team !== this.team || (d.type !== 'dugout' && d.type !== 'hq')) continue;
       const load = g.dugoutLoad(d, this);
       if (load >= d.cells.length) continue;
       const [cx, cy] = w.center(d.cells[(d.cells.length / 2) | 0]);
@@ -483,21 +637,21 @@ export class Soldier {
 
   doPanic(dt, g) {
     if (!this.sub) {
-      const tx = clamp(this.x + rand(-120, 120), 20, WORLD_W - 20);
-      this.sub = { spot: g.world.cellOf(tx, WORLD_H - 12) };
+      const tx = this.team === 0 ? CELL * 6 : WORLD_W - CELL * 6;
+      this.sub = { spot: g.world.cellOf(tx, clamp(this.y + rand(-80, 80), 20, WORLD_H - 20)) };
     }
-    this.goTo(g, this.sub.spot, 'run');
+    this.goTo(g, this.sub.spot, 'run', true);
     const nco = this.squad.nco;
-    if (nco && nco !== this && nco.alive && !nco.downed && Math.hypot(nco.x - this.x, nco.y - this.y) < CELL * 10 && Math.random() < dt * 0.5) {
+    if (nco && nco !== this && nco.alive && !nco.downed && Math.hypot(nco.x - this.x, nco.y - this.y) < CELL * 10 && random() < dt * 0.5) {
       nco.say(g, BARK.stopPanic);
       this.fear *= 0.7;
     }
   }
 
   findWounded(g) {
-    let best = null, bd = CELL * 35;
+    let best = null, bd = CELL * 30;
     for (const s of g.soldiers) {
-      if (s === this || !s.alive || !s.downed) continue;
+      if (s === this || s.team !== this.team || !s.alive || !s.downed) continue;
       if (s.helper && s.helper !== this) continue;
       const d = Math.hypot(s.x - this.x, s.y - this.y);
       if (d < bd) { bd = d; best = s; }
@@ -513,12 +667,12 @@ export class Soldier {
     this.fallT = Math.min(1, this.fallT + dt / 0.7);
     if (this.health <= 0) { this.die(g); return; }
     this.fear = Math.max(this.fear, 0.5);
-    if (!this.helper && Math.random() < dt * 0.16) this.say(g, BARK.wounded);
+    if (!this.helper && random() < dt * 0.16) this.say(g, BARK.wounded);
     if (!this.helper && !this.crawled && this.fallT >= 1) {
       this.crawled = true;
       if (g.world.cover(this.cell) < 0.35) {
         const c = this.findSpot(g, 3, (i) => g.world.cover(i) * 4);
-        if (c >= 0 && g.world.cover(c) > 0.4) this.goTo(g, c, 'crawl');
+        if (c >= 0 && g.world.cover(c) > 0.4) this.goTo(g, c, 'crawl', true);
       }
     }
     if (this.helper) this.path = null;
@@ -529,6 +683,7 @@ export class Soldier {
 
   goDown(g) {
     this.leaveAction(g);
+    this.dropPost();
     this.downed = true;
     this.action = 'downed';
     this.path = null; this.goal = -1;
@@ -541,12 +696,45 @@ export class Soldier {
   die(g) {
     const wasDown = this.downed;
     this.leaveAction(g);
+    this.dropPost();
     this.alive = false; this.downed = false;
     if (this.helper) { this.helper.helping = null; this.helper.thinkT = 0; this.helper = null; }
     this.fallT = wasDown ? 1 : 0;
     if (!wasDown) this.fallSpin = rand(-1.4, 1.4);
-    this.helmetOff = Math.random() < 0.4;
+    this.helmetOff = random() < 0.4;
     g.onCasualty(this, true);
+  }
+
+  dropPost() {
+    if (this.post) {
+      const k = this.post.crew.indexOf(this);
+      if (k >= 0) this.post.crew.splice(k, 1);
+      this.post = null;
+    }
+  }
+
+  takeHit(g, dmg, fromX, fromY, knock = 0) {
+    if (!this.alive) return;
+    if (knock) {
+      const dir = Math.atan2(this.y - fromY, this.x - fromX);
+      this.kx += Math.cos(dir) * knock; this.ky += Math.sin(dir) * knock;
+    }
+    this.health -= dmg;
+    this.flinch = 1;
+    if (this.health <= 0) { this.die(g); return; }
+    if (this.health < 0.5 && !this.downed) { this.goDown(g); return; }
+    this.say(g, BARK.hit, true);
+    this.fear = Math.min(1, this.fear + 0.2);
+  }
+
+  // A round cracked past or struck nearby.
+  suppress(g, amt, fromX, fromY) {
+    if (!this.alive || this.downed) return;
+    const shelter = this.inDugout >= 0 ? 0.9 : Math.min(1, g.world.cover(this.cell)) * 0.5;
+    this.fear = clamp(this.fear + amt * (1 - shelter) * (1.25 - this.bravery * 0.55), 0, 1);
+    this.flinch = Math.min(1, this.flinch + amt * 4);
+    if (fromX !== undefined && !this.lookAt) { this.lookAt = { x: fromX, y: fromY }; this.lookT = 1; }
+    if (this.fear > 0.55 && random() < amt * 6 && this.action !== 'advance') this.duckT = Math.max(this.duckT, rand(0.5, 1.2));
   }
 
   hitByBlast(g, bx, by, dmg, fearAdd, knock) {
@@ -557,17 +745,9 @@ export class Soldier {
       this.flinch = Math.min(1, this.flinch + (1 - d / (CELL * 16)) * 1.3);
       this.lookAt = { x: bx, y: by }; this.lookT = rand(1.5, 3);
     }
-    if (dmg > 0) {
-      const dir = Math.atan2(this.y - by, this.x - bx);
-      this.kx += Math.cos(dir) * knock; this.ky += Math.sin(dir) * knock;
-      this.health -= dmg;
-      if (this.health <= 0) { this.die(g); return; }
-      if (this.health < 0.5 && !this.downed) { this.goDown(g); return; }
-      if (dmg > 0.05) this.say(g, BARK.hit, true);
-    } else if (fearAdd > 0.12 && !this.downed && this.inDugout < 0 && Math.random() < 0.5) {
-      this.duckT = Math.max(this.duckT, rand(0.8, 1.6));
-    }
-    if (this.inDugout < 0 && fearAdd > 0.15 && Math.random() < 0.25) this.say(g, this.fear > 0.7 ? BARK.scared : BARK.incoming);
+    if (dmg > 0) { this.takeHit(g, dmg, bx, by, knock); return; }
+    if (fearAdd > 0.12 && !this.downed && this.inDugout < 0 && random() < 0.5) this.duckT = Math.max(this.duckT, rand(0.8, 1.6));
+    if (this.inDugout < 0 && fearAdd > 0.15 && random() < 0.25) this.say(g, this.fear > 0.7 ? BARK.scared : BARK.incoming);
   }
 
   // Hears a shell whistling in. Men close to where it lands throw themselves down.
@@ -575,7 +755,7 @@ export class Soldier {
     if (!this.alive || this.downed || this.inDugout >= 0) return;
     const d = Math.hypot(tx - this.x, ty - this.y) / CELL;
     if (d > 10) return;
-    if (Math.random() < 0.3 + 0.55 * (1 - d / 10) * (1.2 - this.steadiness * 0.4)) {
+    if (random() < 0.3 + 0.55 * (1 - d / 10) * (1.2 - this.steadiness * 0.4)) {
       this.pendingDuck = rand(0.12, 0.45) * (1.4 - this.steadiness * 0.6);
       this.duckDur = rand(1, 1.9);
     }
@@ -610,9 +790,9 @@ export class Soldier {
         dy = ((ty - this.y) / d) * v;
       }
     }
-    // Personal space. Men who are digging or sitting hold their ground.
+    // Personal space. Men who are digging, sitting or crewing hold their ground.
     const R = CELL * 0.85;
-    const mass = this.digging || this.posture === 'sit' || this.posture === 'bandage' || this.downed ? 0.15 : 1;
+    const mass = this.digging || this.posture === 'sit' || this.posture === 'bandage' || this.posture === 'mg' || this.posture === 'mortar' || this.downed ? 0.15 : 1;
     for (const o of g.soldiers) {
       if (o === this || !o.alive) continue;
       const ox = this.x - o.x, oy = this.y - o.y;
@@ -649,7 +829,7 @@ export class Soldier {
       if (this.glanceT <= 0) {
         this.glanceT = rand(1, 3.5) * (this.fear > 0.4 ? 0.5 : 1);
         this.glanceOff = this.digging ? rand(-0.3, 0.3) : rand(-1.3, 1.3);
-        if (Math.random() < 0.35) this.glanceOff = 0;
+        if (random() < 0.35) this.glanceOff = 0;
       }
       goal = this.angle + this.glanceOff;
     }

@@ -1,50 +1,77 @@
-import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, NO_MANS_LAND } from './config.js';
-import { clamp, rand, pick, gauss } from './util.js';
-import { World } from './world.js';
+// The game: two sides facing each other left and right. Each turn has two phases:
+//   NIGHT (plan)    — time is frozen; each side gives orders: dig, build posts, move or attack, fire.
+//   DAY (resolve)   — TURN_TIME seconds where both sides' orders play out at once.
+// Every player action is a command object passed to issue(). The AI opponent issues the same
+// commands, and the simulation only uses seeded randomness, so a server can later run the same
+// game for two human players.
+import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, fwd, fwdX } from './config.js';
+import { clamp, rand, pick, gauss, random, setSeed, angDiff, turnToward } from './util.js';
+import { World, K_STRUCT } from './world.js';
 import { TerrainRenderer } from './terrain.js';
-import { Soldier, BARK } from './soldier.js';
+import { Soldier, BARK, resetSoldierIds } from './soldier.js';
 import { drawSoldier } from './drawSoldier.js';
 import { FX } from './effects.js';
 import { GameAudio } from './audio.js';
 import { Input } from './input.js';
 import { UI } from './ui.js';
+import { AIPlayer } from './ai.js';
 import { findPath } from './path.js';
-import { renderDugout, dugoutPoints } from './art.js';
+import { renderDugout, renderPost, dugoutPoints } from './art.js';
 
 const STEP = 1 / 60;
-const SQUAD_NAMES = ['1st Section', '2nd Section', '3rd Section', '4th Section', '5th Section'];
-const MAX_SQUADS = 5;
 const DG = 4; // danger map bucket size in cells
+const NAMES = [['1st Section', '2nd Section', '3rd Section', '4th Section', '5th Section', '6th Section'],
+  ['Enemy 1st', 'Enemy 2nd', 'Enemy 3rd', 'Enemy 4th', 'Enemy 5th', 'Enemy 6th']];
+export const TEAM_COL = ['#a9c8e6', '#e8907c'];
+const ORDER_TOOLS = new Set(['order', 'fire', 'barrage']);
+export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', mortar: 'mortar' };
 
 export class Game {
-  constructor(canvas) {
+  constructor(canvas, opts = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.seed = opts.seed || 20261204;
+    setSeed(this.seed);
+    resetSoldierIds();
     this.world = new World();
     this.world.generate();
-    this.terrain = new TerrainRenderer(this.world);
     this.fx = new FX();
     this.audio = new GameAudio();
     this.soldiers = [];
     this.squads = [];
+    this.live = [[], []];
     this.time = 0;
     this.speed = 1;
     this.paused = false;
-    this.cam = { x: WORLD_W / 2, y: WORLD_H * 0.6, zoom: 2 };
+    this.phase = 'plan';
+    this.turn = 1;
+    this.turnT = 0;
+    this.team = 0; // the side this screen plays
+    this.ai = [null, new AIPlayer(1)];
+    if (opts.aiBoth) this.ai[0] = new AIPlayer(0);
+    this.log = [];
+    this.charges = [1, 1];          // artillery barrages available
+    this.barrages = [];             // barrages ordered for this turn
+    this.shells = [];
+    this.capture = [0, 0];          // seconds the enemy has held each side's HQ
+    this.winner = -1;
+    this.cam = { x: WORLD_W * 0.33, y: WORLD_H * 0.5, zoom: 2 };
     this.minZoom = 0.5; this.maxZoom = 6;
     this.tool = 'trench';
     this.selected = null;
     this.hover = null;
     this.ghost = null;
-    this.barrage = { active: false, t: 0, next: 0 };
-    this.shells = [];
     this.dw = Math.ceil(GW / DG); this.dh = Math.ceil(GH / DG);
     this.danger = new Float32Array(this.dw * this.dh);
     this.dangerT = 0;
     this.shake = 0;
-    this.lastScrape = 0;
+    this.lastScrape = 0; this.lastCrack = 0;
+    this.crewT = 0;
     this.costCalm = (i) => this.cellCost(i, false);
     this.costFear = (i) => this.cellCost(i, true);
+
+    this.setupSides();
+    this.terrain = new TerrainRenderer(this.world);
     this.hatch = this.makeHatch();
     this.firstResize = true;
     this.resize();
@@ -54,10 +81,65 @@ export class Game {
     if (window.ResizeObserver) new ResizeObserver(() => this.resize()).observe(canvas);
     this.input = new Input(this, canvas);
     this.ui = new UI(this);
-    this.spawnSquad(WORLD_W / 2, WORLD_H * 0.8);
   }
 
   // ---------------------------------------------------------------- setup
+  frontX(team) { return Math.round(GW * (team === 0 ? NML_START - 0.03 : NML_END + 0.03)); }
+
+  setupSides() {
+    const w = this.world;
+    for (const team of [0, 1]) {
+      const fx = this.frontX(team), d = fwdX(team);
+      // Front line: a fire trench with traverses (a zigzag of bays), running the length of the front.
+      const pts = [];
+      for (let y = 4, k = 0; y <= GH - 4; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
+      this.stampLine(team, pts, 1.05, DEPTH.trench);
+      // HQ dugout at the rear, joined to the front by a zigzag communication trench.
+      const hx = team === 0 ? 16 : GW - 17, hy = GH >> 1;
+      w.placeStruct('hq', team, hx, hy, true);
+      const comm = [];
+      const steps = 8;
+      for (let k = 0; k <= steps; k++) {
+        const x = hx + d * 3 + ((fx - hx - d * 3) * k) / steps;
+        comm.push({ x: x * CELL, y: (hy + (k % 2 ? 3 : -1) + (k === steps ? 0 : 0)) * CELL });
+      }
+      this.stampLine(team, comm, 0.9, DEPTH.trench);
+      // A dugout close behind the front for each starting section.
+      for (const fy of [0.3, 0.7]) {
+        const cy = Math.round(GH * fy);
+        const cx = fx - d * 6;
+        w.placeStruct('dugout', team, cx, cy, true);
+        this.stampLine(team, [{ x: (cx + d * 2) * CELL, y: cy * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 2) * CELL }], 0.8, DEPTH.trench);
+      }
+      // Dig it all out instantly so the parapets get their dirt.
+      for (const i of [...w.work[team]]) w.dig(i, 2);
+      for (const s of w.structs) w.checkStruct(s);
+      for (let k = 0; k < START_SQUADS; k++) {
+        const y = GH * (k === 0 ? 0.3 : 0.7) * CELL;
+        const sq = this.spawnSquad(team, (fx + 0.5) * CELL, y);
+        this.assignSlots(sq, (fx + 0.5) * CELL, y, 'hold');
+        for (const m of sq.members) { const [x, yy] = w.center(m.slot); m.x = x + rand(-2, 2); m.y = yy + rand(-2, 2); }
+      }
+    }
+  }
+
+  // Mark a polyline of cells for digging (or dig it straight away when building the start position).
+  stampLine(team, pts, r, depth) {
+    const w = this.world;
+    for (const p of resample(pts)) {
+      const cx = p.x / CELL, cy = p.y / CELL;
+      for (let y = Math.floor(cy - r - 1); y <= Math.ceil(cy + r); y++) {
+        for (let x = Math.floor(cx - r - 1); x <= Math.ceil(cx + r); x++) {
+          if (!w.inb(x, y) || !this.canBuildAt(team, x)) continue;
+          if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > r) continue;
+          w.addBlueprint(y * GW + x, depth, team);
+        }
+      }
+    }
+  }
+
+  canBuildAt(team, x) { return team === 0 ? x < GW * BUILD_LIMIT : x >= GW * BUILD_LIMIT; }
+
   resize() {
     // Use the canvas's real on-screen size. On iPad home-screen apps 100vh and innerHeight can differ,
     // which stretched the image and made drawing land below the Pencil.
@@ -69,7 +151,7 @@ export class Game {
     this.minZoom = Math.max(this.vw / WORLD_W, this.vh / WORLD_H);
     if (this.firstResize) {
       this.firstResize = false;
-      this.cam.zoom = clamp(this.vw / (55 * CELL), 1.5, 5);
+      this.cam.zoom = clamp(this.vw / (70 * CELL), 1.2, 4);
     }
     this.clampCam();
   }
@@ -88,11 +170,13 @@ export class Game {
     return p;
   }
 
-  spawnSquad(x, y) {
-    if (this.squads.length >= MAX_SQUADS) return null;
-    const sq = { id: this.squads.length, name: SQUAD_NAMES[this.squads.length], nco: null, members: [], cd: 2, order: null, leaderless: 0 };
+  spawnSquad(team, x, y) {
+    const mine = this.squads.filter((s) => s.team === team);
+    if (mine.filter((s) => s.members.some((m) => m.alive && !m.downed)).length >= MAX_SQUADS) return null;
+    const n = mine.length;
+    const sq = { id: this.squads.length, n, team, name: NAMES[team][n % 6], nco: null, members: [], cd: 2, order: null, call: null, leaderless: 0 };
     for (let k = 0; k < 9; k++) {
-      const s = new Soldier(x + rand(-30, 30), y + rand(-18, 18), sq, k === 0);
+      const s = new Soldier(x + rand(-30, 30) * 0.3, y + rand(-24, 24), sq, k === 0);
       sq.members.push(s);
       this.soldiers.push(s);
     }
@@ -101,23 +185,170 @@ export class Game {
     return sq;
   }
 
-  reinforce() {
-    const sq = this.spawnSquad(rand(WORLD_W * 0.25, WORLD_W * 0.75), WORLD_H - CELL * 4);
-    if (sq) sq.nco.say(this, 'Reinforcements, reporting!', true);
+  // New sections march in from the rear edge every few turns.
+  reinforce(team) {
+    const x = team === 0 ? CELL * 3 : WORLD_W - CELL * 3;
+    const y = rand(0.25, 0.75) * WORLD_H;
+    const sq = this.spawnSquad(team, x, y);
+    if (!sq) return null;
+    this.assignSlots(sq, x + fwdX(team) * CELL * 8, y, 'hold');
+    sq.nco.say(this, 'Reinforcements, reporting!', true);
+    return sq;
+  }
+
+  // ---------------------------------------------------------------- commands
+  // Everything a player can do goes through here, so a networked game only has to exchange these.
+  issue(cmd) {
+    if (this.phase !== 'plan' || cmd.team === undefined) return false;
+    const ok = this.apply(cmd);
+    if (ok) this.log.push({ turn: this.turn, ...cmd });
+    return ok;
+  }
+
+  apply(c) {
+    const w = this.world;
+    switch (c.t) {
+      case 'dig':
+        this.stampLine(c.team, c.pts, c.r, c.depth);
+        return true;
+      case 'build': {
+        if (!this.canBuildAt(c.team, c.cx) || !STRUCT[c.kind] || c.kind === 'hq') return false;
+        return !!w.placeStruct(c.kind, c.team, c.cx, c.cy);
+      }
+      case 'erase': {
+        const r = 1.6, cx = c.x / CELL, cy = c.y / CELL;
+        for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
+          for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+            if (!w.inb(x, y) || Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > r) continue;
+            w.eraseCell(y * GW + x, c.team);
+          }
+        }
+        return true;
+      }
+      case 'order': {
+        const sq = this.squads[c.squad];
+        if (!sq || sq.team !== c.team) return false;
+        if (c.kind === 'hold') { sq.order = null; return true; }
+        this.assignSlots(sq, c.x, c.y, c.kind);
+        return true;
+      }
+      case 'fire': {
+        // Every mortar of this side that can reach the point fires on it this turn.
+        let n = 0;
+        for (const p of w.structs) {
+          if (p.team !== c.team || p.type !== 'mortar') continue;
+          const [px, py] = this.postCenter(p);
+          if (Math.hypot(c.x - px, c.y - py) / CELL > RANGE.mortar) continue;
+          p.mission = { x: c.x, y: c.y, shots: 0 };
+          n++;
+        }
+        return n > 0;
+      }
+      case 'barrage': {
+        if (this.charges[c.team] <= 0) return false;
+        if (this.barrages.some((b) => b.team === c.team)) return false;
+        this.charges[c.team]--;
+        this.barrages.push({ team: c.team, x: c.x, y: c.y, n: 16, next: 2 + rand(0, 1.5) });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Where each man of a section should go. Holding or moving: the best covered cells round the
+  // point, spaced out. Attacking: a line abreast across the objective.
+  assignSlots(sq, x, y, kind) {
+    const w = this.world;
+    const men = sq.members.filter((m) => m.alive && !m.downed && !m.post);
+    const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+    const taken = [];
+    const freeOf = (i) => taken.every((j) => Math.hypot((i % GW) - (j % GW), ((i / GW) | 0) - ((j / GW) | 0)) >= 1.9);
+    sq.order = kind === 'hold' ? null : { kind, x, y, from: this.squadCentre(sq), turn: this.turn };
+    for (let k = 0; k < men.length; k++) {
+      const m = men[k];
+      let best = -1, bs = -1e9;
+      const ox = kind === 'attack' ? 0 : 0, oy = kind === 'attack' ? (k - (men.length - 1) / 2) * 2.4 : 0;
+      const R = kind === 'attack' ? 3 : 7;
+      for (let yy = cy + oy - R; yy <= cy + oy + R; yy++) {
+        for (let xx = cx + ox - R; xx <= cx + ox + R; xx++) {
+          const ix = Math.round(xx), iy = Math.round(yy);
+          if (!w.inb(ix, iy)) continue;
+          const i = iy * GW + ix;
+          const d = Math.hypot(ix - cx - ox, iy - cy - oy);
+          if (d > R || !freeOf(i)) continue;
+          const st = w.structAt(i);
+          let s = w.cover(i) * 3 - d * 0.35;
+          if (st && st.type !== 'dugout') s -= 4; // keep out of posts and the HQ
+          if (w.isWork(i)) s -= 0.5;
+          if (s > bs) { bs = s; best = i; }
+        }
+      }
+      if (best < 0) best = w.cellOf(x, y);
+      taken.push(best);
+      m.slot = best;
+      m.slotReached = kind === 'hold';
+      m.arrived = kind !== 'attack';
+      m.pinned = false;
+      m.thinkT = Math.min(m.thinkT, rand(0.1, 0.6));
+    }
+  }
+
+  squadCentre(sq) {
+    let x = 0, y = 0, n = 0;
+    for (const m of sq.members) if (m.alive && !m.downed && !m.post) { x += m.x; y += m.y; n++; }
+    return n ? { x: x / n, y: y / n } : null;
+  }
+
+  // ---------------------------------------------------------------- turns
+  endTurn() {
+    if (this.phase !== 'plan' || this.winner >= 0) return;
+    this.audio.unlock();
+    for (const ai of this.ai) if (ai) ai.plan(this);
+    this.phase = 'resolve';
+    this.turnT = TURN_TIME;
+    for (const sq of this.squads) {
+      const n = sq.nco;
+      if (!sq.order || !n || !n.alive || n.downed) continue;
+      n.say(this, sq.order.kind === 'attack' ? BARK.attack : BARK.move, true);
+    }
+    this.selected = this.selected && this.selected.alive ? this.selected : null;
+  }
+
+  finishTurn() {
+    this.phase = 'plan';
+    this.turn++;
+    this.barrages.length = 0;
+    for (const p of this.world.structs) p.mission = null;
+    // Sections that got where they were sent hold that ground.
+    for (const sq of this.squads) {
+      if (!sq.order) continue;
+      const men = sq.members.filter((m) => m.alive && !m.downed && !m.post);
+      if (!men.length || men.every((m) => (sq.order.kind === 'attack' ? m.arrived : m.slotReached))) sq.order = null;
+    }
+    for (const team of [0, 1]) {
+      if (this.turn % 3 === 0) this.charges[team] = Math.min(2, this.charges[team] + 1);
+      if ((this.turn - 1) % REINFORCE_EVERY === 0) this.reinforce(team);
+    }
+    for (const team of [0, 1]) {
+      const able = this.soldiers.some((s) => s.team === team && s.alive && !s.downed);
+      if (!able && this.winner < 0) this.winner = 1 - team;
+    }
+    this.speed = Math.min(this.speed, 2);
   }
 
   // ---------------------------------------------------------------- loop
   start() {
     let last = performance.now(), acc = 0;
     const frame = (now) => {
-      const dt = Math.min(0.1, (now - last) / 1000);
+      const dt = clamp((now - last) / 1000, 0, 0.1);
       last = now;
-      if (!this.paused) {
+      if (!this.paused && this.phase === 'resolve') {
         acc += dt * this.speed;
         let steps = 0;
-        while (acc >= STEP && steps < 16) { this.update(STEP); acc -= STEP; steps++; }
-        if (steps >= 16) acc = 0;
-      }
+        while (acc >= STEP && steps < 24 && this.phase === 'resolve') { this.update(STEP); acc -= STEP; steps++; }
+        if (steps >= 24) acc = 0;
+      } else acc = 0;
+      this.fx.update(this.phase === 'resolve' && !this.paused ? dt * this.speed : dt * 0.3);
       this.ui.update(dt);
       this.render(dt);
       requestAnimationFrame(frame);
@@ -125,35 +356,47 @@ export class Game {
     requestAnimationFrame(frame);
   }
 
-  fastForward(seconds) {
-    const n = Math.round(seconds / STEP);
-    for (let i = 0; i < n; i++) this.update(STEP);
+  // Test hook: play whole turns instantly.
+  runTurns(n) {
+    for (let k = 0; k < n && this.winner < 0; k++) {
+      if (this.phase === 'plan') this.endTurn();
+      let guard = 0;
+      while (this.phase === 'resolve' && guard++ < 6000) this.update(STEP);
+    }
   }
 
   update(dt) {
     this.time += dt;
+    this.turnT -= dt;
     this.dangerT += dt;
     if (this.dangerT > 0.5) {
       const k = Math.exp(-this.dangerT / 30);
       for (let i = 0; i < this.danger.length; i++) this.danger[i] *= k;
       this.dangerT = 0;
     }
-    this.updateBarrage(dt);
+    this.live[0].length = 0; this.live[1].length = 0;
+    for (const s of this.soldiers) if (s.alive && !s.downed) this.live[s.team].push(s);
+    this.updateBarrages(dt);
+    this.updateShells(dt);
+    this.crewT -= dt;
+    if (this.crewT <= 0) { this.crewT = 1; this.assignCrews(); }
+    this.updatePosts(dt);
     for (const s of this.soldiers) s.update(dt, this);
+    this.melee(dt);
     this.updateSquads(dt);
-    // Occupied dugouts have a stove going.
-    for (const d of this.world.dugouts) {
-      if (d.complete && d.art && Math.random() < dt * 1.2 && this.dugoutOccupants(d)) {
+    this.updateCapture(dt);
+    for (const d of this.world.structs) {
+      if ((d.type === 'dugout' || d.type === 'hq') && d.complete && d.art && random() < dt * 1.2 && this.dugoutOccupants(d)) {
         const [px, py] = d.art.pts.pipe;
         this.fx.puff(px, py);
       }
     }
-    this.fx.update(dt);
+    if (this.turnT <= 0 && this.shells.length === 0) this.finishTurn();
   }
 
   // ---------------------------------------------------------------- queries used by the AI
   findPath(start, goal, fearful) {
-    return findPath(start, goal, fearful ? this.costFear : this.costCalm, 5000);
+    return findPath(start, goal, fearful ? this.costFear : this.costCalm, 9000);
   }
 
   cellCost(i, fearful) {
@@ -163,6 +406,7 @@ export class Game {
     if (cov < 0.3) c += 0.35;       // men prefer to walk in trenches
     c += w.spoil[i] * 0.8;          // climbing over dirt piles is slow
     if (w.crater[i] > 0.4 && w.depth[i] < 0.2) c += 0.3;
+    if (w.kind[i] === K_STRUCT) { const st = w.structAt(i); if (st && st.type !== 'dugout' && st.type !== 'hq') c += 3; }
     if (fearful) {
       if (cov < 0.5) c += (0.5 - cov) * 5;
       c += this.dangerAtCell(i) * 4;
@@ -175,10 +419,19 @@ export class Game {
     return Math.min(1.5, this.danger[((y / DG) | 0) * this.dw + ((x / DG) | 0)]);
   }
 
+  addDanger(x, y, amt) {
+    const bx = ((x / CELL) / DG) | 0, by = ((y / CELL) / DG) | 0;
+    for (let yy = by - 2; yy <= by + 2; yy++) for (let xx = bx - 2; xx <= bx + 2; xx++) {
+      if (xx < 0 || yy < 0 || xx >= this.dw || yy >= this.dh) continue;
+      const f = 1 - Math.hypot(xx - bx, yy - by) / 2.6;
+      if (f > 0) this.danger[yy * this.dw + xx] += amt * f;
+    }
+  }
+
   allowBark() {
     let n = 0;
     for (const s of this.soldiers) if (s.barkT > 0) n++;
-    return n < 5;
+    return n < 6;
   }
 
   ncoNear(s) {
@@ -199,9 +452,18 @@ export class Game {
     let n = 0;
     for (const s of this.soldiers) {
       if (s === except || !s.alive) continue;
-      if (s.inDugout === d.id || (s.goal >= 0 && this.world.dugoutId[s.goal] === d.id && s.action === 'cover')) n++;
+      if (s.inDugout === d.id || (s.goal >= 0 && this.world.structId[s.goal] === d.id && s.action === 'cover')) n++;
     }
     return n;
+  }
+
+  // How easy a man is to hit: 0 hidden, 1 standing in the open.
+  exposure(f) {
+    if (!f.alive || f.inDugout >= 0) return 0;
+    const c = Math.min(1, this.world.cover(f.cell));
+    let e = f.exposed || f.digging || f.moveAmt > 0.4 ? 1 - c * 0.65 : 1 - c * 0.93;
+    if (f.stance > 1.5) e *= 0.45; else if (f.stance > 0.6) e *= 0.75;
+    return e;
   }
 
   onCasualty(s, dead) {
@@ -210,9 +472,10 @@ export class Game {
       if (o === s || !o.alive || o.downed) continue;
       const d = Math.hypot(o.x - s.x, o.y - s.y) / CELL;
       if (d > 14) continue;
-      o.fear = clamp(o.fear + (1 - d / 14) * (dead ? 0.3 : 0.18) * (1.2 - o.bravery * 0.5), 0, 1);
-      o.lookAt = s; o.lookT = 1.5;
-      if (d < wd) { wd = d; witness = o; }
+      const own = o.team === s.team;
+      o.fear = clamp(o.fear + (1 - d / 14) * (dead ? 0.3 : 0.18) * (1.2 - o.bravery * 0.5) * (own ? 1 : 0.15), 0, 1);
+      if (own) { o.lookAt = s; o.lookT = 1.5; }
+      if (own && d < wd) { wd = d; witness = o; }
     }
     if (witness && dead) witness.say(this, BARK.manDown, true);
   }
@@ -234,83 +497,214 @@ export class Game {
     return { vol, pan, onScreen };
   }
 
-  // ---------------------------------------------------------------- squads and sergeants
-  updateSquads(dt) {
-    for (const sq of this.squads) {
-      sq.cd -= dt;
-      const members = sq.members.filter((m) => m.alive && !m.downed);
-      if (!members.length) continue;
-      const n = sq.nco;
-      if (!n || !n.alive || n.downed) {
-        sq.leaderless += dt;
-        if (sq.leaderless > 5) {
-          const cand = members.filter((m) => m.action !== 'panic').sort((a, b) => b.bravery - a.bravery)[0];
-          if (cand) {
-            if (n) n.isNCO = false;
-            cand.isNCO = true;
-            sq.nco = cand;
-            cand.fear *= 0.5;
-            cand.say(this, BARK.newNco, true);
-            sq.leaderless = 0;
-            sq.cd = 4;
-          }
-        }
-        continue;
-      }
-      sq.leaderless = 0;
-      if (sq.cd > 0) continue;
-      if (this.barrage.active) {
-        if (sq.order !== 'cover') {
-          sq.order = 'cover';
-          n.say(this, BARK.ncoCover, true);
-          sq.cd = rand(6, 10);
-          for (const m of members) m.thinkT = Math.min(m.thinkT, rand(0.1, 0.6));
-        } else sq.cd = 3;
-        continue;
-      }
-      if (sq.order === 'cover') {
-        sq.order = null;
-        n.say(this, BARK.allClear, true);
-        sq.cd = 6;
-        continue;
-      }
-      const idle = members.filter((m) => m.action === 'idle').length;
-      if (this.world.work.size > 0 && idle >= 2) {
-        sq.order = 'dig';
-        n.say(this, BARK.orderDig, true);
-        sq.cd = rand(14, 22);
-        for (const m of members) if (m.action === 'idle') m.thinkT = rand(0.2, 1.0);
-        continue;
-      }
-      if (this.world.work.size === 0 && sq.order === 'dig') sq.order = null;
-      const scared = members.filter((m) => m.fear > 0.55).length;
-      if (scared >= 2) {
-        n.say(this, BARK.steady, true);
-        for (const m of members) if (Math.hypot(m.x - n.x, m.y - n.y) < CELL * 12) m.fear *= 0.8;
-        sq.cd = 10;
-        continue;
-      }
-      sq.cd = 2;
+  // ---------------------------------------------------------------- small-arms fire
+  rifleShot(s, f) {
+    const d = Math.hypot(f.x - s.x, f.y - s.y) / CELL;
+    const e = this.exposure(f);
+    const p = 0.17 * s.marksman * e * (1 - 0.6 * d / RANGE.rifle) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.7 : 1);
+    s.shotAt = this.time;
+    const hit = random() < p;
+    const a = Math.atan2(f.y - s.y, f.x - s.x);
+    const mx = s.x + Math.cos(a) * 9, my = s.y + Math.sin(a) * 9;
+    const ix = f.x + (hit ? 0 : gauss() * CELL * 1.2), iy = f.y + (hit ? 0 : gauss() * CELL * 1.2);
+    this.fx.shot(mx, my, ix, iy, false);
+    if (hit) f.takeHit(this, rand(0.35, 1.0), s.x, s.y, 10);
+    else {
+      this.fx.kick(ix, iy);
+      this.suppressNear(ix, iy, 1.6, 0.03, s);
+      f.suppress(this, 0.04, s.x, s.y);
+    }
+    this.sfxCrack(s.x, s.y, false);
+  }
+
+  suppressNear(x, y, r, amt, from) {
+    for (const o of this.live[1 - from.team]) {
+      const d = Math.hypot(o.x - x, o.y - y) / CELL;
+      if (d < r) o.suppress(this, amt * (1 - d / r), from.x, from.y);
     }
   }
 
-  // ---------------------------------------------------------------- artillery
-  startBarrage() {
-    this.audio.unlock();
-    if (this.barrage.active) { this.barrage.t += 10; return; }
-    this.barrage = { active: true, t: 22, next: 1.2 };
+  sfxCrack(x, y, mg) {
+    if (this.time - this.lastCrack < (mg ? 0.05 : 0.04)) return;
+    const { vol, pan } = this.audioPos(x, y);
+    this.lastCrack = this.time;
+    this.audio.crack(vol * (mg ? 0.8 : 0.6), pan, mg);
   }
 
-  updateBarrage(dt) {
-    const b = this.barrage;
-    if (b.active) {
-      b.t -= dt; b.next -= dt;
-      if (b.next <= 0 && b.t > 0) { this.fireShell(); b.next = rand(0.25, 0.9); }
-      if (b.t <= 0 && this.shells.length === 0) {
-        b.active = false;
-        for (const sq of this.squads) sq.cd = rand(1.5, 3);
+  // Men of both sides in the same few feet of trench fight hand to hand.
+  melee(dt) {
+    const A = this.live[0], B = this.live[1];
+    for (const a of A) {
+      for (const b of B) {
+        if (Math.abs(a.x - b.x) > CELL * 1.6 || Math.abs(a.y - b.y) > CELL * 1.6) continue;
+        if (random() > dt * 0.9) continue;
+        a.faceGoal = Math.atan2(b.y - a.y, b.x - a.x);
+        b.faceGoal = a.faceGoal + Math.PI;
+        const pa = 0.5 + 0.3 * (a.bravery - b.bravery) - 0.3 * (a.fear - b.fear);
+        const loser = random() < pa ? b : a, winner = loser === a ? b : a;
+        loser.takeHit(this, rand(0.5, 1.2), winner.x, winner.y, 30);
+        this.fx.dust(loser.x, loser.y, 3);
+        this.sfxCrack(winner.x, winner.y, false);
       }
     }
+  }
+
+  // ---------------------------------------------------------------- MG and mortar posts
+  postCenter(p) { return [(p.x0 + p.w / 2) * CELL, (p.y0 + p.h / 2) * CELL]; }
+
+  // Gunner sits just behind the gun, the number two beside and behind him.
+  postCell(p, k) {
+    const [cx, cy] = this.postCenter(p);
+    const f = fwdX(p.team);
+    if (k === 0) return this.world.cellOf(cx - f * CELL * 0.6, cy);
+    return this.world.cellOf(cx - f * CELL * 1.4, cy + (k % 2 ? 1 : -1) * CELL * 0.9);
+  }
+
+  assignCrews() {
+    const w = this.world;
+    for (const p of w.structs) {
+      if (p.type !== 'mg' && p.type !== 'mortar') continue;
+      p.crew = p.crew.filter((m) => m.alive && !m.downed && m.post === p);
+      if (!p.complete || p.crew.length >= 2) continue;
+      const [cx, cy] = this.postCenter(p);
+      let best = null, bd = CELL * 45;
+      for (const s of this.live[p.team]) {
+        if (s.post || s.isNCO || s.action === 'panic' || (s.squad.order && s.squad.order.kind === 'attack')) continue;
+        // Don't strip a section bare: leave at least four men with it.
+        if (s.squad.members.filter((m) => m.alive && !m.downed && !m.post).length <= 4) continue;
+        const d = Math.hypot(s.x - cx, s.y - cy);
+        if (d < bd) { bd = d; best = s; }
+      }
+      if (best) {
+        best.post = p;
+        p.crew.push(best);
+        best.thinkT = 0;
+        if (p.crew.length === 1) best.say(this, BARK.crew);
+      }
+    }
+  }
+
+  updatePosts(dt) {
+    for (const p of this.world.structs) {
+      if (!p.complete || (p.type !== 'mg' && p.type !== 'mortar')) continue;
+      const g0 = p.crew[0];
+      const ready = g0 && g0.alive && !g0.downed && g0.action === 'crew' && g0.near(this, this.postCell(p, 0), 0.9) && g0.duckT <= 0;
+      p.manned = !!ready;
+      if (!ready) { p.burst = 0; continue; }
+      if (p.type === 'mg') this.updateMG(p, dt);
+      else this.updateMortar(p, dt);
+    }
+  }
+
+  updateMG(p, dt) {
+    const [cx, cy] = this.postCenter(p);
+    p.cd -= dt;
+    p.scanT = (p.scanT || 0) - dt;
+    if (p.scanT <= 0 || (p.target && (!p.target.alive || p.target.downed))) {
+      p.scanT = 0.6;
+      let best = null, bs = 1e9;
+      const face = fwd(p.team);
+      for (const f of this.live[1 - p.team]) {
+        const d = Math.hypot(f.x - cx, f.y - cy) / CELL;
+        if (d > RANGE.mg) continue;
+        if (Math.abs(angDiff(face, Math.atan2(f.y - cy, f.x - cx))) > 1.25) continue;
+        const e = this.exposure(f);
+        if (e < 0.06) continue;
+        const s = d / (0.2 + e);
+        if (s < bs) { bs = s; best = f; }
+      }
+      p.target = best;
+    }
+    const t = p.target;
+    if (!t) return;
+    const want = Math.atan2(t.y - cy, t.x - cx);
+    p.aim = turnToward(p.aim, want, dt * 1.6);
+    if (p.burst > 0) {
+      p.shotT -= dt;
+      while (p.shotT <= 0 && p.burst > 0) {
+        this.mgRound(p, t, cx, cy);
+        p.burst--;
+        p.shotT += 0.085;
+      }
+      if (p.burst === 0) p.cd = rand(1.0, 2.0) * (p.crew.length >= 2 ? 1 : 1.7);
+    } else if (p.cd <= 0 && Math.abs(angDiff(p.aim, want)) < 0.12) {
+      p.burst = 8 + Math.floor(random() * 8);
+      p.shotT = 0;
+    }
+  }
+
+  mgRound(p, t, cx, cy) {
+    const d = Math.hypot(t.x - cx, t.y - cy) / CELL;
+    const spread = CELL * (0.6 + d * 0.035);
+    const ix = t.x + gauss() * spread, iy = t.y + gauss() * spread;
+    const mx = cx + Math.cos(p.aim) * 8, my = cy + Math.sin(p.aim) * 8;
+    this.fx.shot(mx, my, ix, iy, true);
+    this.sfxCrack(cx, cy, true);
+    // Everyone near the stream of fire gets their head down; anyone in its path may be hit.
+    for (const o of this.live[1 - p.team]) {
+      const dd = Math.hypot(o.x - ix, o.y - iy) / CELL;
+      if (dd > 3) continue;
+      o.suppress(this, 0.05 * (1 - dd / 3), cx, cy);
+      if (dd < 0.9 && random() < 0.16 * this.exposure(o) * (1 - 0.5 * d / RANGE.mg)) o.takeHit(this, rand(0.4, 1.1), cx, cy, 12);
+    }
+    if (random() < 0.5) this.fx.kick(ix, iy);
+  }
+
+  updateMortar(p, dt) {
+    p.cd -= dt;
+    if (p.cd > 0) return;
+    const [cx, cy] = this.postCenter(p);
+    let tx, ty, scatter;
+    if (p.mission) {
+      tx = p.mission.x; ty = p.mission.y;
+      scatter = Math.max(1.2, 3.2 - p.mission.shots * 0.5); // the crew walks its rounds onto the target
+      p.mission.shots++;
+    } else {
+      // No fire mission: drop rounds on enemy infantry caught in the open within range.
+      let best = null, bn = 2;
+      for (const f of this.live[1 - p.team]) {
+        if (this.world.cover(f.cell) > 0.4) continue;
+        const d = Math.hypot(f.x - cx, f.y - cy) / CELL;
+        if (d > RANGE.mortar || d < 12) continue;
+        let n = 0;
+        for (const o of this.live[1 - p.team]) if (Math.hypot(o.x - f.x, o.y - f.y) < CELL * 5) n++;
+        if (n > bn) { bn = n; best = f; }
+      }
+      if (!best) { p.cd = 1; return; }
+      tx = best.x; ty = best.y; scatter = 3;
+    }
+    p.aim = Math.atan2(ty - cy, tx - cx);
+    p.cd = p.crew.length >= 2 ? rand(5, 6.5) : rand(8, 10);
+    this.launchShell(p.team, tx + gauss() * scatter * CELL, ty + gauss() * scatter * CELL, 'mortar');
+    this.fx.puff(cx + Math.cos(p.aim) * 3, cy + Math.sin(p.aim) * 3);
+    this.fx.puff(cx, cy);
+    const { vol, pan } = this.audioPos(cx, cy);
+    this.audio.thunk(vol, pan);
+    if (p.crew[0]) p.crew[0].flinch = 0.6;
+  }
+
+  // ---------------------------------------------------------------- artillery and mortar shells
+  updateBarrages(dt) {
+    for (const b of this.barrages) {
+      if (b.n <= 0) continue;
+      b.next -= dt;
+      if (b.next > 0) continue;
+      b.next = rand(0.35, 1.0);
+      b.n--;
+      this.launchShell(b.team, b.x + gauss() * CELL * 6, b.y + gauss() * CELL * 6, 'arty');
+    }
+  }
+
+  launchShell(team, x, y, kind) {
+    x = clamp(x, CELL * 2, WORLD_W - CELL * 2);
+    y = clamp(y, CELL * 2, WORLD_H - CELL * 2);
+    const flight = kind === 'mortar' ? rand(2.4, 2.9) : rand(1.3, 1.9);
+    this.shells.push({ x, y, t: 0, flight, warned: false, team, kind });
+    const { vol, pan } = this.audioPos(x, y);
+    this.audio.whistle(Math.min(flight, 1.8), vol * (kind === 'mortar' ? 0.6 : 1), pan);
+  }
+
+  updateShells(dt) {
     for (let i = this.shells.length - 1; i >= 0; i--) {
       const sh = this.shells[i];
       sh.t += dt;
@@ -318,45 +712,32 @@ export class Game {
         sh.warned = true;
         for (const s of this.soldiers) s.heardIncoming(this, sh.x, sh.y);
       }
-      if (sh.t >= sh.flight) { this.shells.splice(i, 1); this.impact(sh.x, sh.y); }
+      if (sh.t >= sh.flight) { this.shells.splice(i, 1); this.impact(sh.x, sh.y, sh.kind); }
     }
   }
 
-  fireShell() {
-    let tx, ty;
-    const alive = this.soldiers.filter((s) => s.alive);
-    // Enemy gunners range on your line roughly, not on individual men.
-    if (alive.length && Math.random() < 0.45) {
-      const s = pick(alive);
-      tx = s.x + gauss() * CELL * 7.5; ty = s.y + gauss() * CELL * 7.5;
-    } else {
-      tx = rand(CELL * 6, WORLD_W - CELL * 6);
-      ty = rand(WORLD_H * (NO_MANS_LAND - 0.04), WORLD_H * 0.95);
-    }
-    tx = clamp(tx, CELL * 2, WORLD_W - CELL * 2);
-    ty = clamp(ty, WORLD_H * 0.15, WORLD_H - CELL * 2);
-    const flight = rand(1.3, 1.9);
-    this.shells.push({ x: tx, y: ty, t: 0, flight, warned: false });
-    const { vol, pan } = this.audioPos(tx, ty);
-    this.audio.whistle(flight, vol, pan);
-  }
-
-  impact(x, y) {
+  impact(x, y, kind) {
     const w = this.world;
+    const big = kind !== 'mortar';
     const bi = w.cellOf(x, y);
     const blastInTrench = w.depth[bi] > 0.35 && !w.shelterAt(bi);
 
-    let hitDug = null;
-    for (const d of w.dugouts) {
+    let hitSt = null;
+    for (const d of w.structs) {
       if (!d.complete) continue;
       const x0 = (d.x0 - 0.5) * CELL, y0 = (d.y0 - 0.5) * CELL;
-      if (x > x0 && x < x0 + (d.w + 1) * CELL && y > y0 && y < y0 + (d.h + 1) * CELL) { hitDug = d; break; }
+      if (x > x0 && x < x0 + (d.w + 1) * CELL && y > y0 && y < y0 + (d.h + 1) * CELL) { hitSt = d; break; }
     }
-    let collapsed = false;
-    if (hitDug) { hitDug.hp -= 0.35; collapsed = hitDug.hp <= 0; }
+    let wrecked = false;
+    if (hitSt) {
+      hitSt.hp -= (big ? 0.35 : 0.22) * (hitSt.type === 'hq' ? 0.5 : 1);
+      hitSt.art = null;
+      wrecked = hitSt.hp <= 0;
+    }
 
     // Shrapnel. Within a straight open trench it carries much further; traverses and zigzags stop it.
-    const R = CELL * 3.3, RT = CELL * 6.5, RF = CELL * 22;
+    const k = big ? 1 : 0.75;
+    const R = CELL * 3.3 * k, RT = CELL * 6.5 * k, RF = CELL * 22 * k;
     for (const s of this.soldiers) {
       if (!s.alive) continue;
       const d = Math.hypot(s.x - x, s.y - y);
@@ -364,8 +745,11 @@ export class Game {
       const sd = w.depth[s.cell];
       const inTrench = sd > 0.35;
       let p, reach = R;
+      const inPost = hitSt && hitSt.type !== 'dugout' && hitSt.type !== 'hq' && w.structId[s.cell] === hitSt.id;
       if (s.inDugout >= 0) {
-        p = collapsed && hitDug && s.inDugout === hitDug.id ? 0.8 : 0;
+        p = wrecked && hitSt && s.inDugout === hitSt.id ? 0.8 : 0;
+      } else if (inPost) {
+        p = 0.7;
       } else if (inTrench) {
         const los = w.lineOpen(bi, s.cell);
         if (los && blastInTrench) { reach = RT; p = 1; }
@@ -382,68 +766,149 @@ export class Game {
         knock = f * p * 110;
       }
       const shelter = s.inDugout >= 0 ? 0.65 : Math.min(1, w.cover(s.cell)) * 0.4;
-      const fearAdd = Math.max(0, 1 - d / RF) * 0.5 * (1 - shelter) * (1.25 - 0.55 * s.bravery) + (dmg > 0 ? 0.2 : 0);
+      const fearAdd = Math.max(0, 1 - d / RF) * 0.5 * k * (1 - shelter) * (1.25 - 0.55 * s.bravery) + (dmg > 0 ? 0.2 : 0);
       s.hitByBlast(this, x, y, dmg, fearAdd, knock);
     }
 
-    if (hitDug) {
-      if (collapsed) w.collapseDugout(hitDug);
+    if (hitSt) {
+      if (wrecked) {
+        w.wreckStruct(hitSt);
+        for (const m of [...hitSt.crew]) m.dropPost();
+        hitSt.crew.length = 0;
+      }
       this.fx.dust(x, y, 10, '#7d6a50');
     } else {
-      w.blast(x, y, 2.4);
+      w.blast(x, y, big ? 2.4 : 1.7);
     }
-    this.fx.explosion(x, y);
-
-    const bx = ((x / CELL) / DG) | 0, by = ((y / CELL) / DG) | 0;
-    for (let yy = by - 2; yy <= by + 2; yy++) for (let xx = bx - 2; xx <= bx + 2; xx++) {
-      if (xx < 0 || yy < 0 || xx >= this.dw || yy >= this.dh) continue;
-      const f = 1 - Math.hypot(xx - bx, yy - by) / 2.6;
-      if (f > 0) this.danger[yy * this.dw + xx] += 0.7 * f;
-    }
+    this.fx.explosion(x, y, big ? 1 : 0.65);
+    this.addDanger(x, y, big ? 0.7 : 0.45);
 
     const { vol, pan, onScreen } = this.audioPos(x, y);
-    this.audio.boom(vol, pan);
-    if (onScreen) this.shake = Math.max(this.shake, 9 * vol);
+    this.audio.boom(vol * (big ? 1 : 0.7), pan);
+    if (onScreen) this.shake = Math.max(this.shake, (big ? 9 : 5) * vol);
   }
 
-  // ---------------------------------------------------------------- player actions
-  commitStroke(st) {
-    if (st.tool === 'erase' || st.tool === 'pan') return;
-    const w = this.world;
-    if (st.tool === 'dugout') {
-      const p = st.pts[st.pts.length - 1];
-      w.placeDugout(Math.floor(p.x / CELL), Math.floor(p.y / CELL));
-    } else {
-      const depth = st.tool === 'crawl' ? DEPTH.crawl : DEPTH.trench;
-      const kind = 1;
-      const r = strokeRadius(st);
-      for (const p of resample(straighten(st.pts))) {
-        const cx = p.x / CELL, cy = p.y / CELL;
-        for (let y = Math.floor(cy - r - 1); y <= Math.ceil(cy + r); y++) {
-          for (let x = Math.floor(cx - r - 1); x <= Math.ceil(cx + r); x++) {
-            if (!w.inb(x, y)) continue;
-            if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > r) continue;
-            w.addBlueprint(y * GW + x, depth, kind);
+  // ---------------------------------------------------------------- squads and sergeants
+  updateSquads(dt) {
+    for (const sq of this.squads) {
+      sq.cd -= dt;
+      const members = sq.members.filter((m) => m.alive && !m.downed);
+      if (!members.length) continue;
+      const n = sq.nco;
+      if (!n || !n.alive || n.downed) {
+        sq.leaderless += dt;
+        if (sq.leaderless > 5) {
+          const cand = members.filter((m) => m.action !== 'panic' && !m.post).sort((a, b) => b.bravery - a.bravery)[0];
+          if (cand) {
+            if (n) n.isNCO = false;
+            cand.isNCO = true;
+            sq.nco = cand;
+            cand.fear *= 0.5;
+            cand.say(this, BARK.newNco, true);
+            sq.leaderless = 0;
+            sq.cd = 4;
           }
         }
+        continue;
       }
+      sq.leaderless = 0;
+      if (sq.cd > 0) continue;
+      const shelling = this.dangerAtCell(n.cell) > 0.5;
+      if (shelling && (!sq.order || sq.order.kind !== 'attack')) {
+        if (sq.call !== 'cover') {
+          sq.call = 'cover';
+          n.say(this, BARK.ncoCover, true);
+          for (const m of members) m.fear = Math.min(1, m.fear + 0.12);
+          sq.cd = rand(6, 10);
+        } else sq.cd = 3;
+        continue;
+      }
+      if (sq.call === 'cover') {
+        sq.call = null;
+        n.say(this, BARK.allClear, true);
+        sq.cd = 6;
+        continue;
+      }
+      const idle = members.filter((m) => m.action === 'idle').length;
+      if (this.world.work[sq.team].size > 0 && idle >= 2 && n.action !== 'fight') {
+        sq.call = 'dig';
+        n.say(this, BARK.orderDig, true);
+        sq.cd = rand(14, 22);
+        for (const m of members) if (m.action === 'idle') m.thinkT = rand(0.2, 1.0);
+        continue;
+      }
+      if (this.world.work[sq.team].size === 0 && sq.call === 'dig') sq.call = null;
+      if (sq.order && sq.order.kind === 'attack' && members.some((m) => m.arrived && m.action !== 'advance')) {
+        const reached = members.filter((m) => m.arrived).length;
+        if (reached >= members.length / 2 && !sq.saidTaken) { sq.saidTaken = true; n.say(this, BARK.taken, true); sq.cd = 8; continue; }
+      }
+      const scared = members.filter((m) => m.fear > 0.55).length;
+      if (scared >= 2) {
+        n.say(this, BARK.steady, true);
+        for (const m of members) if (Math.hypot(m.x - n.x, m.y - n.y) < CELL * 12) m.fear *= 0.8;
+        sq.cd = 10;
+        continue;
+      }
+      sq.cd = 2;
     }
-    for (const sq of this.squads) if (!this.barrage.active) sq.cd = Math.min(sq.cd, rand(0.3, 1.2));
+  }
+
+  // The enemy takes your HQ by holding it with nobody left to throw them out.
+  updateCapture(dt) {
+    for (const p of this.world.structs) {
+      if (p.type !== 'hq') continue;
+      const [cx, cy] = this.postCenter(p);
+      let att = 0, def = 0;
+      for (const s of this.live[1 - p.team]) if (Math.hypot(s.x - cx, s.y - cy) < CELL * 5) att++;
+      for (const s of this.live[p.team]) if (Math.hypot(s.x - cx, s.y - cy) < CELL * 8) def++;
+      if (att > 0 && def === 0) this.capture[p.team] += dt;
+      else this.capture[p.team] = Math.max(0, this.capture[p.team] - dt * 0.5);
+      if (this.capture[p.team] > 8 && this.winner < 0) this.winner = 1 - p.team;
+    }
+  }
+
+  // ---------------------------------------------------------------- player input → commands
+  commitStroke(st) {
+    const team = this.team;
+    if (this.phase !== 'plan') { this.ui.toast('Wait for nightfall to give new orders'); return; }
+    const end = st.pts[st.pts.length - 1];
+    if (st.tool === 'erase' || st.tool === 'pan') return;
+    if (BUILD_TOOLS[st.tool]) {
+      const cx = Math.floor(end.x / CELL), cy = Math.floor(end.y / CELL);
+      if (!this.canBuildAt(team, cx)) { this.ui.toast("Can't build that far forward"); return; }
+      if (!this.issue({ t: 'build', team, kind: st.tool, cx, cy })) this.ui.toast("Can't build there");
+      return;
+    }
+    if (st.tool === 'order') {
+      const sq = this.squadAt(st.pts[0].x, st.pts[0].y, team);
+      if (!sq) { this.ui.toast('Start the arrow on one of your sections'); return; }
+      const kind = this.orderKind(end.x, end.y, team);
+      this.issue({ t: 'order', team, squad: sq.id, kind, x: end.x, y: end.y });
+      this.ui.toast(`${sq.name}: ${kind === 'attack' ? 'attack!' : 'move here'}`);
+      return;
+    }
+    if (st.tool === 'fire' || st.tool === 'barrage') { this.tapAt(end.x, end.y); return; }
+    const depth = st.tool === 'crawl' ? DEPTH.crawl : DEPTH.trench;
+    this.issue({ t: 'dig', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })), r: strokeRadius(st), depth });
   }
 
   eraseAt(wx, wy) {
-    const w = this.world, r = 1.6;
-    const cx = wx / CELL, cy = wy / CELL;
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-        if (!w.inb(x, y)) continue;
-        if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > r) continue;
-        w.eraseCell(y * GW + x);
-      }
-    }
+    if (this.phase !== 'plan') return;
+    this.issue({ t: 'erase', team: this.team, x: wx, y: wy });
   }
 
   tapAt(wx, wy) {
+    const team = this.team;
+    if (this.tool === 'fire' && this.phase === 'plan') {
+      if (this.issue({ t: 'fire', team, x: wx, y: wy })) this.ui.toast('Mortars will fire here at dawn');
+      else this.ui.toast('No mortar post in range — build one first');
+      return;
+    }
+    if (this.tool === 'barrage' && this.phase === 'plan') {
+      if (this.issue({ t: 'barrage', team, x: wx, y: wy })) this.ui.toast('Artillery barrage ordered');
+      else this.ui.toast(this.charges[team] <= 0 ? 'No barrage available yet' : 'One barrage per turn');
+      return;
+    }
     let best = null, bd = CELL * 1.8;
     for (const s of this.soldiers) {
       const d = Math.hypot(s.x - wx, s.y - wy);
@@ -451,6 +916,30 @@ export class Game {
     }
     this.selected = best;
     this.ui.t = 0;
+  }
+
+  squadAt(x, y, team) {
+    let best = null, bd = CELL * 7;
+    for (const s of this.soldiers) {
+      if (s.team !== team || !s.alive || s.downed || s.post) continue;
+      const d = Math.hypot(s.x - x, s.y - y);
+      if (d < bd) { bd = d; best = s.squad; }
+    }
+    if (!best && this.selected && this.selected.team === team) {
+      const c = this.squadCentre(this.selected.squad);
+      if (c && Math.hypot(c.x - x, c.y - y) < CELL * 10) best = this.selected.squad;
+    }
+    return best;
+  }
+
+  // An arrow ending among the enemy is an attack; anything else is a move.
+  orderKind(x, y, team) {
+    const cx = x / CELL;
+    if (team === 0 ? cx > GW * NML_END - 6 : cx < GW * NML_START + 6) return 'attack';
+    for (const s of this.soldiers) if (s.team !== team && s.alive && Math.hypot(s.x - x, s.y - y) < CELL * 5) return 'attack';
+    const i = this.world.cellOf(x, y);
+    if (this.world.owner[i] === 1 - team && this.world.depth[i] > 0.3) return 'attack';
+    return 'move';
   }
 
   // ---------------------------------------------------------------- camera
@@ -504,46 +993,62 @@ export class Game {
 
     this.drawLabels(ctx);
     this.drawBlueprint(ctx, v);
+    this.drawStructs(ctx, false);
     this.fx.drawLow(ctx);
 
     const m = 20;
     const vis = (s) => s.x > v.x0 - m && s.x < v.x1 + m && s.y > v.y0 - m && s.y < v.y1 + m;
-    for (const s of this.soldiers) if (!s.alive && vis(s)) drawSoldier(ctx, s, this.time, s === this.selected);
+    const sel = (s) => s === this.selected || (this.selected && this.phase === 'plan' && s.squad === this.selected.squad && s.alive);
+    for (const s of this.soldiers) if (!s.alive && vis(s)) drawSoldier(ctx, s, this.time, false);
     for (const s of this.soldiers) if (s.alive && s.downed && vis(s)) drawSoldier(ctx, s, this.time, s === this.selected);
-    for (const s of this.soldiers) if (s.alive && !s.downed && vis(s)) drawSoldier(ctx, s, this.time, s === this.selected);
+    for (const s of this.soldiers) if (s.alive && !s.downed && s.inDugout < 0 && vis(s)) drawSoldier(ctx, s, this.time, sel(s));
 
-    this.drawDugouts(ctx);
+    this.drawStructs(ctx, true);
     this.drawShells(ctx);
     this.fx.drawHigh(ctx);
+    if (this.phase === 'plan') {
+      // Night: the field dims while orders are given.
+      ctx.fillStyle = 'rgba(12,18,40,0.34)';
+      ctx.fillRect(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
+      this.drawLanterns(ctx);
+    }
+    this.drawOrders(ctx);
     this.drawStrokePreview(ctx);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.phase === 'plan') this.drawSquadTags(ctx);
     this.drawBarks(ctx);
   }
 
   drawLabels(ctx) {
     ctx.save();
-    ctx.fillStyle = 'rgba(235,215,170,0.35)';
-    ctx.font = '700 9px -apple-system, system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(235,215,170,0.3)';
+    ctx.font = '700 10px -apple-system, system-ui, sans-serif';
     ctx.textAlign = 'center';
-    for (let x = WORLD_W * 0.2; x < WORLD_W; x += WORLD_W * 0.3) {
-      ctx.fillText('▲ ENEMY TRENCHES', x, CELL * 12);
-      ctx.fillText("NO MAN'S LAND", x + WORLD_W * 0.12, WORLD_H * NO_MANS_LAND * 0.62);
+    const mx = WORLD_W * (NML_START + NML_END) / 2;
+    for (let y = WORLD_H * 0.17; y < WORLD_H; y += WORLD_H * 0.33) {
+      ctx.save();
+      ctx.translate(mx, y);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText("NO MAN'S LAND", 0, 0);
+      ctx.restore();
     }
     ctx.restore();
   }
 
   drawBlueprint(ctx, v) {
     const w = this.world;
-    if (!w.work.size) return;
+    const work = w.work[this.team];
+    if (!work.size) return;
     ctx.save();
     ctx.beginPath();
-    for (const i of w.work) {
+    for (const i of work) {
+      if (w.kind[i] === K_STRUCT) continue;
       const x = (i % GW) * CELL, y = ((i / GW) | 0) * CELL;
       if (x < v.x0 - CELL || x > v.x1 || y < v.y0 - CELL || y > v.y1) continue;
       ctx.rect(x, y, CELL, CELL);
     }
-    ctx.globalAlpha = 0.5 + 0.15 * Math.sin(this.time * 3);
+    ctx.globalAlpha = 0.5 + 0.15 * Math.sin(performance.now() / 330);
     ctx.fillStyle = this.hatch;
     ctx.fill();
     ctx.globalAlpha = 0.1;
@@ -552,36 +1057,99 @@ export class Game {
     ctx.restore();
   }
 
-  drawDugouts(ctx) {
+  // Structures: dugouts and the HQ are drawn over the men (they are under the roof); posts are
+  // drawn under the men (the crew stands in the pit) with the weapon on top.
+  drawStructs(ctx, top) {
     const w = this.world;
-    for (const d of w.dugouts) {
+    for (const d of w.structs) {
       const x = d.x0 * CELL, y = d.y0 * CELL, W = d.w * CELL, H = d.h * CELL;
-      if (!d.complete) { this.drawDugoutFrame(ctx, d, x, y, W, H); continue; }
-      // Entrance faces whichever side has the most dug trench next to it.
-      const side = this.dugoutEntrance(d);
-      const dmg = d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2;
-      const key = side + dmg;
-      if (!d.art || d.art.key !== key) d.art = { key, side, ...renderDugout(d, side, dmg), pts: dugoutPoints(d, side) };
-      const a = d.art;
-      ctx.drawImage(a.canvas, x + a.ox, y + a.oy, a.w, a.h);
-      const occ = this.dugoutOccupants(d);
-      if (occ) {
-        // Lantern light spilling out of the doorway, flickering.
-        const [dx, dy] = a.pts.door;
-        const fl = 0.85 + 0.15 * Math.sin(this.time * 13 + d.id) * Math.sin(this.time * 7.3);
-        const gl = ctx.createRadialGradient(dx, dy, 0, dx, dy, 9 * fl);
-        gl.addColorStop(0, 'rgba(255,190,90,0.55)');
-        gl.addColorStop(1, 'rgba(255,150,60,0)');
-        ctx.fillStyle = gl;
-        ctx.beginPath(); ctx.arc(dx, dy, 9 * fl, 0, 6.2832); ctx.fill();
-        const [bx, by] = [x + W - 2.5, y + 2.5];
-        ctx.fillStyle = 'rgba(20,16,10,0.8)';
-        ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 6.2832); ctx.fill();
-        ctx.fillStyle = '#f0e4c0';
-        ctx.font = '700 3.4px -apple-system, system-ui, sans-serif';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(occ), bx, by + 0.2);
+      const shelter = d.type === 'dugout' || d.type === 'hq';
+      if (d.team !== this.team && !d.complete) {
+        // You only see the enemy's works once they are well under way.
+        let prog = 0;
+        for (const c of d.cells) prog += Math.min(1, w.depth[c] / w.target[c]);
+        if (prog / d.cells.length < 0.5) continue;
       }
+      if (shelter !== top && d.complete) {
+        if (!shelter && top) this.drawWeapon(ctx, d);
+        continue;
+      }
+      if (!d.complete) { if (!top) this.drawFrame(ctx, d, x, y, W, H); continue; }
+      if (shelter) {
+        const side = this.dugoutEntrance(d);
+        const dmg = d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2;
+        const key = side + dmg;
+        if (!d.art || d.art.key !== key) d.art = { key, side, ...renderDugout(d, side, dmg), pts: dugoutPoints(d, side) };
+        const a = d.art;
+        ctx.drawImage(a.canvas, x + a.ox, y + a.oy, a.w, a.h);
+        const occ = this.dugoutOccupants(d);
+        if (d.type === 'hq') this.drawFlag(ctx, d, x, y, W);
+        if (occ && d.team === this.team) {
+          const [bx, by] = [x + W - 2.5, y + 2.5];
+          ctx.fillStyle = 'rgba(20,16,10,0.8)';
+          ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 6.2832); ctx.fill();
+          ctx.fillStyle = '#f0e4c0';
+          ctx.font = '700 3.4px -apple-system, system-ui, sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(String(occ), bx, by + 0.2);
+        }
+      } else {
+        if (!d.art) d.art = renderPost(d);
+        ctx.drawImage(d.art.canvas, x + d.art.ox, y + d.art.oy, d.art.w, d.art.h);
+      }
+    }
+  }
+
+  drawFlag(ctx, d, x, y, W) {
+    const px = x + (d.team === 0 ? 3 : W - 3), py = y + 2;
+    const wave = Math.sin(performance.now() / 260 + d.id) * 0.8;
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(px + 0.6, py - 0.2, 0.7, 1.2);
+    ctx.strokeStyle = '#3b2b1b'; ctx.lineWidth = 0.6;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px, py - 9); ctx.stroke();
+    ctx.fillStyle = TEAM_COL[d.team];
+    ctx.beginPath(); ctx.moveTo(px, py - 9); ctx.quadraticCurveTo(px + 3, py - 8.5 + wave, px + 6, py - 8 + wave * 0.5);
+    ctx.lineTo(px + 6, py - 5.5 + wave * 0.5); ctx.quadraticCurveTo(px + 3, py - 6 + wave, px, py - 5.5); ctx.fill();
+    const cap = this.capture[d.team];
+    if (cap > 0) {
+      ctx.strokeStyle = 'rgba(255,90,60,0.9)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x + W / 2, y + d.h * CELL / 2, 14, -Math.PI / 2, -Math.PI / 2 + (cap / 8) * Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  drawWeapon(ctx, p) {
+    const [cx, cy] = this.postCenter(p);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(p.aim);
+    ctx.lineCap = 'round';
+    if (p.type === 'mg') {
+      // Tripod, receiver, water jacket and barrel; jumps a little while firing.
+      const j = p.burst > 0 ? (Math.random() - 0.5) * 0.5 : 0;
+      ctx.translate(j, j);
+      ctx.strokeStyle = '#2a2a26'; ctx.lineWidth = 0.6;
+      ctx.beginPath(); ctx.moveTo(1, 0); ctx.lineTo(-2.5, -2.6); ctx.moveTo(1, 0); ctx.lineTo(-2.5, 2.6); ctx.moveTo(1, 0); ctx.lineTo(4, 0); ctx.stroke();
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(-0.9, -0.6, 7, 2.2);
+      ctx.fillStyle = '#3a3c36'; ctx.fillRect(-1.4, -1.2, 3.2, 2.4);
+      ctx.fillStyle = '#4c4f46'; ctx.fillRect(1.8, -0.8, 4.6, 1.6);
+      ctx.fillStyle = '#1e1f1c'; ctx.fillRect(6.4, -0.3, 1.6, 0.6);
+      ctx.fillStyle = '#5b5a3c'; ctx.fillRect(-1.2, 1.4, 2.2, 1.6); // ammunition box
+    } else {
+      // Baseplate, bipod and tube pointing up-range.
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.arc(0.4, 0.5, 2.1, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = '#3a3c36'; ctx.beginPath(); ctx.arc(0, 0, 1.9, 0, 6.2832); ctx.fill();
+      ctx.strokeStyle = '#2a2a26'; ctx.lineWidth = 0.5;
+      ctx.beginPath(); ctx.moveTo(3, -1.6); ctx.lineTo(2.2, 0); ctx.lineTo(3, 1.6); ctx.stroke();
+      ctx.strokeStyle = '#4c4f46'; ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(4.2, 0); ctx.stroke();
+      ctx.fillStyle = '#16140f'; ctx.beginPath(); ctx.arc(4.2, 0, 0.55, 0, 6.2832); ctx.fill();
+    }
+    ctx.restore();
+    if (p.team === this.team && !p.manned && this.phase === 'plan') {
+      ctx.fillStyle = 'rgba(255,220,150,0.8)';
+      ctx.font = '700 3.2px -apple-system, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.crew.length ? '' : 'NO CREW', cx, cy + p.h * CELL / 2 + 5);
     }
   }
 
@@ -591,16 +1159,41 @@ export class Game {
     return n;
   }
 
-  // An unfinished dugout: chalk outline, corner posts, and roof beams going in as the digging progresses.
-  drawDugoutFrame(ctx, d, x, y, W, H) {
+  drawLanterns(ctx) {
+    for (const d of this.world.structs) {
+      if (!d.art || !d.art.pts || !this.dugoutOccupants(d)) continue;
+      const [dx, dy] = d.art.pts.door;
+      const fl = 0.85 + 0.15 * Math.sin(performance.now() / 77 + d.id) * Math.sin(performance.now() / 137);
+      const gl = ctx.createRadialGradient(dx, dy, 0, dx, dy, 11 * fl);
+      gl.addColorStop(0, 'rgba(255,190,90,0.6)');
+      gl.addColorStop(1, 'rgba(255,150,60,0)');
+      ctx.fillStyle = gl;
+      ctx.beginPath(); ctx.arc(dx, dy, 11 * fl, 0, 6.2832); ctx.fill();
+    }
+  }
+
+  // An unfinished structure: chalk outline, corner posts, and beams or bags going in as it is dug.
+  drawFrame(ctx, d, x, y, W, H) {
     const w = this.world;
     let prog = 0;
     for (const c of d.cells) prog += Math.min(1, w.depth[c] / w.target[c]);
     prog /= d.cells.length;
     ctx.save();
-    ctx.strokeStyle = 'rgba(240,230,200,0.5)';
+    ctx.strokeStyle = d.team === this.team ? 'rgba(240,230,200,0.55)' : 'rgba(240,160,140,0.4)';
     ctx.lineWidth = 0.7;
     ctx.setLineDash([2.5, 2]);
+    if (d.type === 'mg' || d.type === 'mortar') {
+      ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, 8.5, 0, 6.2832); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(240,230,200,0.7)';
+      ctx.font = '700 4px -apple-system, system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(d.type === 'mg' ? 'MG' : 'MORTAR', x + W / 2, y + H / 2);
+      ctx.strokeStyle = 'rgba(214,190,130,0.9)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, 8.5, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+      ctx.restore();
+      return;
+    }
     ctx.strokeRect(x + 0.5, y + 0.5, W - 1, H - 1);
     ctx.setLineDash([]);
     const beam = (bx, by, bw, bh) => {
@@ -621,11 +1214,11 @@ export class Game {
   dugoutEntrance(d) {
     const w = this.world;
     const score = { n: 0, s: 0, e: 0, w: 0 };
-    const dug = (x, y) => w.inb(x, y) && w.depth[w.idx(x, y)] > 0.3 && w.dugoutId[w.idx(x, y)] !== d.id ? 1 : 0;
+    const dug = (x, y) => w.inb(x, y) && w.depth[w.idx(x, y)] > 0.3 && w.structId[w.idx(x, y)] !== d.id ? 1 : 0;
     for (let x = d.x0; x < d.x0 + d.w; x++) { score.n += dug(x, d.y0 - 1); score.s += dug(x, d.y0 + d.h); }
     for (let y = d.y0; y < d.y0 + d.h; y++) { score.w += dug(d.x0 - 1, y); score.e += dug(d.x0 + d.w, y); }
-    let best = 's';
-    for (const k of ['n', 'e', 'w']) if (score[k] > score[best]) best = k;
+    let best = d.team === 0 ? 'e' : 'w';
+    for (const k of ['n', 's', 'e', 'w']) if (score[k] > score[best]) best = k;
     return best;
   }
 
@@ -636,6 +1229,62 @@ export class Game {
       const a = (p - 0.7) / 0.3;
       ctx.fillStyle = `rgba(0,0,0,${(0.22 * a).toFixed(3)})`;
       ctx.beginPath(); ctx.ellipse(sh.x, sh.y, 1 + a * 4, 0.8 + a * 3, 0, 0, 6.2832); ctx.fill();
+    }
+  }
+
+  // Your orders on the map: arrows for moves and attacks, crosshairs for fire missions.
+  drawOrders(ctx) {
+    const team = this.team;
+    const plan = this.phase === 'plan';
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const sq of this.squads) {
+      if (sq.team !== team || !sq.order) continue;
+      const o = sq.order;
+      const from = plan ? this.squadCentre(sq) || o.from : o.from;
+      if (!from) continue;
+      drawArrow(ctx, from.x, from.y, o.x, o.y, o.kind === 'attack' ? 'rgba(235,95,70,' : 'rgba(245,238,215,', plan ? 0.9 : 0.35);
+    }
+    for (const p of this.world.structs) {
+      if (p.team !== team || !p.mission) continue;
+      const { x, y } = p.mission;
+      const [cx, cy] = this.postCenter(p);
+      ctx.strokeStyle = plan ? 'rgba(255,200,120,0.5)' : 'rgba(255,200,120,0.2)';
+      ctx.setLineDash([2, 3]); ctx.lineWidth = 0.7;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.quadraticCurveTo((cx + x) / 2, Math.min(cy, y) - 30, x, y); ctx.stroke();
+      ctx.setLineDash([]);
+      crosshair(ctx, x, y, 3 * CELL, plan ? 0.9 : 0.4, 'rgba(255,200,120,');
+    }
+    for (const b of this.barrages) {
+      if (b.team !== team) continue;
+      crosshair(ctx, b.x, b.y, 8 * CELL, plan ? 0.9 : 0.35, 'rgba(255,110,80,');
+      ctx.fillStyle = 'rgba(255,150,120,0.85)';
+      ctx.font = '700 6px -apple-system, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('BARRAGE', b.x, b.y - 8 * CELL - 4);
+    }
+    ctx.restore();
+  }
+
+  // Name tags over each of your sections at night, so you know where to start an order arrow.
+  drawSquadTags(ctx) {
+    ctx.font = '700 12px -apple-system, system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const sq of this.squads) {
+      if (sq.team !== this.team) continue;
+      const c = this.squadCentre(sq);
+      if (!c) continue;
+      const n = sq.members.filter((m) => m.alive && !m.downed && !m.post).length;
+      const [sx, sy] = this.worldToScreen(c.x, c.y);
+      const label = `${sq.name} · ${n}`;
+      const tw = ctx.measureText(label).width + 16;
+      const y = sy - 12 * this.cam.zoom - 16;
+      ctx.fillStyle = 'rgba(22,26,40,0.82)';
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(sx - tw / 2, y - 11, tw, 22, 11) : ctx.rect(sx - tw / 2, y - 11, tw, 22);
+      ctx.fill();
+      ctx.fillStyle = TEAM_COL[0];
+      ctx.fillText(label, sx, y + 0.5);
     }
   }
 
@@ -667,27 +1316,48 @@ export class Game {
       }
       ctx.setLineDash([]);
     }
+    if (st && st.tool === 'order' && st.tip) {
+      const a = st.pts[0];
+      const kind = this.orderKind(st.tip.x, st.tip.y, this.team);
+      const ok = !!this.squadAt(a.x, a.y, this.team);
+      drawArrow(ctx, a.x, a.y, st.tip.x, st.tip.y, !ok ? 'rgba(150,150,150,' : kind === 'attack' ? 'rgba(235,95,70,' : 'rgba(245,238,215,', 0.9);
+    }
     if (st && st.tool === 'erase') {
       const p = st.pts[st.pts.length - 1];
       ctx.strokeStyle = 'rgba(255,140,120,0.8)';
       ctx.lineWidth = 0.8;
       ctx.beginPath(); ctx.arc(p.x, p.y, 1.6 * CELL, 0, 6.2832); ctx.stroke();
     }
-    const gp = this.ghost || (this.tool === 'dugout' && this.hover);
-    if (gp) {
+    const kind = BUILD_TOOLS[this.tool];
+    const gp = this.ghost || (kind && this.hover);
+    if (gp && kind) {
+      const { w: sw, h: sh } = STRUCT[kind];
       const cx = Math.floor(gp.x / CELL), cy = Math.floor(gp.y / CELL);
-      ctx.strokeStyle = 'rgba(255,250,235,0.85)';
-      ctx.fillStyle = 'rgba(240,232,210,0.15)';
+      const x0 = cx - (sw >> 1), y0 = cy - (sh >> 1);
+      const ok = this.world.canPlace(kind, cx, cy) && this.canBuildAt(this.team, cx);
+      ctx.strokeStyle = ok ? 'rgba(255,250,235,0.85)' : 'rgba(255,120,100,0.85)';
+      ctx.fillStyle = ok ? 'rgba(240,232,210,0.15)' : 'rgba(255,120,100,0.15)';
       ctx.lineWidth = 0.8;
       ctx.setLineDash([2.5, 2]);
-      ctx.fillRect((cx - 2) * CELL, (cy - 1) * CELL, 4 * CELL, 3 * CELL);
-      ctx.strokeRect((cx - 2) * CELL, (cy - 1) * CELL, 4 * CELL, 3 * CELL);
+      if (kind === 'dugout') {
+        ctx.fillRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
+        ctx.strokeRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
+      } else {
+        ctx.beginPath(); ctx.arc((x0 + 1) * CELL, (y0 + 1) * CELL, 8.5, 0, 6.2832); ctx.fill(); ctx.stroke();
+        if (kind === 'mortar' || kind === 'mg') {
+          ctx.setLineDash([1, 4]);
+          ctx.strokeStyle = 'rgba(255,250,235,0.25)';
+          ctx.beginPath(); ctx.arc((x0 + 1) * CELL, (y0 + 1) * CELL, RANGE[kind] * CELL, kind === 'mg' ? -1.25 : 0, kind === 'mg' ? 1.25 : 6.2832); ctx.stroke();
+        }
+      }
     } else if (this.hover && !st && (this.tool === 'trench' || this.tool === 'crawl' || this.tool === 'erase')) {
       const r = this.tool === 'crawl' ? 0.72 : this.tool === 'erase' ? 1.6 : 1.05;
       ctx.strokeStyle = 'rgba(255,250,235,0.6)';
       ctx.lineWidth = 0.6;
       ctx.setLineDash([2, 2]);
       ctx.beginPath(); ctx.arc(this.hover.x, this.hover.y, r * CELL, 0, 6.2832); ctx.stroke();
+    } else if (this.hover && !st && (this.tool === 'fire' || this.tool === 'barrage')) {
+      crosshair(ctx, this.hover.x, this.hover.y, (this.tool === 'fire' ? 3 : 8) * CELL, 0.6, 'rgba(255,200,120,');
     }
     ctx.restore();
   }
@@ -705,7 +1375,6 @@ export class Game {
       if (sx < -100 || sx > this.vw + 100 || sy < -40 || sy > this.vh + 40) continue;
       const a = Math.min(1, s.barkT / 0.4) * Math.min(1, (2.6 - s.barkT) * 8);
       const tw = ctx.measureText(s.bark).width + 14;
-      // Stack bubbles that would overlap.
       for (let guard = 0; guard < 6; guard++) {
         const hit = placed.find((r) => Math.abs(r.x - sx) < (r.w + tw) / 2 && Math.abs(r.y - sy) < 24);
         if (!hit) break;
@@ -713,7 +1382,7 @@ export class Game {
       }
       placed.push({ x: sx, y: sy, w: tw });
       ctx.globalAlpha = a;
-      ctx.fillStyle = s.isNCO ? 'rgba(250,236,190,0.95)' : 'rgba(244,239,226,0.92)';
+      ctx.fillStyle = s.team === 1 ? 'rgba(236,206,196,0.92)' : s.isNCO ? 'rgba(250,236,190,0.95)' : 'rgba(244,239,226,0.92)';
       ctx.beginPath();
       ctx.roundRect ? ctx.roundRect(sx - tw / 2, sy - 11, tw, 22, 8) : ctx.rect(sx - tw / 2, sy - 11, tw, 22);
       ctx.moveTo(sx - 5, sy + 10); ctx.lineTo(sx, sy + 17); ctx.lineTo(sx + 5, sy + 10);
@@ -726,15 +1395,50 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
-    const pts = [];
-    for (let k = 0; k <= 10; k++) pts.push({ x: (50 + k * 8) * CELL, y: (64 + (k % 2 ? -3 : 3)) * CELL, p: 0.5 });
-    this.commitStroke({ tool: 'trench', src: 'demo', pts });
-    this.commitStroke({ tool: 'crawl', src: 'demo', pts: [{ x: 90 * CELL, y: 67 * CELL, p: 0.5 }, { x: 90 * CELL, y: 76 * CELL, p: 0.5 }] });
-    this.commitStroke({ tool: 'dugout', src: 'demo', pts: [{ x: 90 * CELL, y: 78 * CELL, p: 0.5 }] });
-    this.cam.x = 90 * CELL; this.cam.y = 70 * CELL;
+    const fx = this.frontX(0);
+    this.issue({ t: 'build', team: 0, kind: 'mg', cx: fx + 1, cy: 50 });
+    this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 14, cy: 62 });
+    this.issue({ t: 'dig', team: 0, pts: [{ x: (fx - 12) * CELL, y: 62 * CELL }, { x: (fx - 2) * CELL, y: 60 * CELL }], r: 0.9, depth: DEPTH.trench });
+    this.cam.x = (fx + 10) * CELL; this.cam.y = 60 * CELL;
     this.clampCam();
-    if (mode === 'barrage') this.startBarrage();
+    if (mode === 'attack') {
+      const sq = this.squads.find((s) => s.team === 0);
+      this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'attack', x: this.frontX(1) * CELL, y: 36 * CELL });
+      this.issue({ t: 'barrage', team: 0, x: this.frontX(1) * CELL, y: 36 * CELL });
+    }
   }
+}
+
+function drawArrow(ctx, x0, y0, x1, y1, col, a) {
+  const ang = Math.atan2(y1 - y0, x1 - x0);
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (len < 4) return;
+  ctx.strokeStyle = col + (a * 0.35) + ')';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - Math.cos(ang) * 5, y1 - Math.sin(ang) * 5); ctx.stroke();
+  ctx.strokeStyle = col + a + ')';
+  ctx.lineWidth = 1.1;
+  ctx.setLineDash([4, 3]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = col + a + ')';
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - Math.cos(ang - 0.45) * 8, y1 - Math.sin(ang - 0.45) * 8);
+  ctx.lineTo(x1 - Math.cos(ang + 0.45) * 8, y1 - Math.sin(ang + 0.45) * 8);
+  ctx.closePath(); ctx.fill();
+}
+
+function crosshair(ctx, x, y, r, a, col) {
+  ctx.strokeStyle = col + a + ')';
+  ctx.lineWidth = 0.9;
+  ctx.setLineDash([3, 2]);
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(x - r * 0.4, y); ctx.lineTo(x + r * 0.4, y);
+  ctx.moveTo(x, y - r * 0.4); ctx.lineTo(x, y + r * 0.4);
+  ctx.stroke();
 }
 
 // One width for the whole stroke, set by the average pen pressure. Per-point width made lumpy edges.
@@ -749,7 +1453,7 @@ function strokeRadius(st) {
 // Straighten a stroke into a few straight segments (Ramer-Douglas-Peucker): wobble smaller than
 // STRAIGHT_TOL disappears, real corners such as zigzag bends are kept sharp.
 const STRAIGHT_TOL = CELL * 0.75;
-function straighten(pts) {
+export function straighten(pts) {
   if (pts.length < 3) return pts.slice();
   const keep = new Uint8Array(pts.length);
   keep[0] = keep[pts.length - 1] = 1;
@@ -776,6 +1480,7 @@ function straighten(pts) {
 function resample(pts) {
   const step = CELL * 0.35;
   const res = [pts[0]];
+  if (pts.length < 2) return res;
   let carry = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i], b = pts[i + 1];
@@ -783,7 +1488,7 @@ function resample(pts) {
     let d = step - carry;
     while (d <= len) {
       const t = d / len;
-      res.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p: a.p + (b.p - a.p) * t });
+      res.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
       d += step;
     }
     carry = len - (d - step);

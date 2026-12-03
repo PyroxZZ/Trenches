@@ -6,6 +6,7 @@
 // - Pencil hover (newer iPads) shows where the trench would go.
 
 const STRING_PX = 14; // stabilizer string length in screen pixels
+const PLACE = new Set(['dugout', 'mg', 'mortar']); // tools that place a structure
 
 export class Input {
   constructor(game, canvas) {
@@ -76,7 +77,7 @@ export class Input {
     const p = src === 'pen' ? (e.pressure || 0.5) : 0.5;
     this.stroke = { id: e.pointerId, src, tool: this.g.tool, pts: [{ x: wx, y: wy, p }], t0: performance.now(), sx0: sx, sy0: sy, maxD: 0 };
     if (this.stroke.tool === 'erase') this.g.eraseAt(wx, wy);
-    if (this.stroke.tool === 'dugout') this.g.ghost = { x: wx, y: wy };
+    if (PLACE.has(this.stroke.tool)) this.g.ghost = { x: wx, y: wy };
   }
 
   move(e) {
@@ -101,7 +102,7 @@ export class Input {
         st.pts.push({ x: nx, y: ny, p: st.src === 'pen' ? (ce.pressure || 0.5) : 0.5 });
       }
       st.maxD = Math.max(st.maxD, Math.hypot(sx - st.sx0, sy - st.sy0));
-      if (st.tool === 'dugout' && st.tip) this.g.ghost = { x: st.tip.x, y: st.tip.y };
+      if (PLACE.has(st.tool) && st.tip) this.g.ghost = { x: st.tip.x, y: st.tip.y };
       return;
     }
 
@@ -130,12 +131,13 @@ export class Input {
       this.stroke = null;
       if (!cancelled) {
         // The string makes the line trail the pen, so finish it at the pen tip.
-        if (st.tip && st.tool !== 'erase') {
+        if (st.tip && st.tool !== 'erase' && st.tool !== 'order') {
           const last = st.pts[st.pts.length - 1];
           if (Math.hypot(st.tip.x - last.x, st.tip.y - last.y) > 0.6) st.pts.push({ x: st.tip.x, y: st.tip.y, p: last.p });
         }
         const dur = performance.now() - st.t0;
-        if (st.maxD < 10 && dur < 350 && st.tool !== 'dugout') this.g.tapAt(st.pts[0].x, st.pts[0].y);
+        if (st.tool === 'order' && st.tip) st.pts.push({ x: st.tip.x, y: st.tip.y, p: 0.5 });
+        if (st.maxD < 10 && dur < 350 && !PLACE.has(st.tool)) this.g.tapAt(st.pts[0].x, st.pts[0].y);
         else this.g.commitStroke(st);
       }
       this.g.ghost = null;

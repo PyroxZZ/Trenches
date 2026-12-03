@@ -1,6 +1,6 @@
 // All sounds are synthesized with WebAudio, so there are no audio files to load.
 // iOS only allows audio after a user gesture: unlock() is called on the first touch.
-import { rand } from './util.js';
+import { vrand as rand } from './util.js';
 
 export class GameAudio {
   constructor() {
@@ -85,6 +85,37 @@ export class GameAudio {
     g2.gain.exponentialRampToValueAtTime(0.001, t + 0.75);
     o.connect(g2); g2.connect(this.out(pan));
     o.start(t); o.stop(t + 0.8);
+  }
+
+  // Sharp crack of a rifle (or one round of an MG burst).
+  crack(vol, pan, mg) {
+    if (!this.ok()) return;
+    const c = this.ctx, t = c.currentTime;
+    const n = c.createBufferSource();
+    n.buffer = this.noise;
+    const hp = c.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.value = mg ? rand(900, 1300) : rand(1300, 1900);
+    hp.Q.value = 0.7;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.35 * vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + (mg ? 0.09 : 0.18));
+    n.connect(hp); hp.connect(g); g.connect(this.out(pan));
+    n.start(t, rand(0, 1.5)); n.stop(t + 0.2);
+  }
+
+  // Hollow thunk of a mortar being fired.
+  thunk(vol, pan) {
+    if (!this.ok()) return;
+    const c = this.ctx, t = c.currentTime;
+    const o = c.createOscillator();
+    o.frequency.setValueAtTime(150, t);
+    o.frequency.exponentialRampToValueAtTime(55, t + 0.25);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.5 * vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    o.connect(g); g.connect(this.out(pan));
+    o.start(t); o.stop(t + 0.32);
   }
 
   scrape(vol, pan) {

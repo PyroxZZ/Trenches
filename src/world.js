@@ -1,28 +1,28 @@
-// The ground: a grid of cells holding dig depth, blueprint target depth, spoil (dirt piles),
-// craters and scorch marks. Everything the soldiers dig and the shells destroy lives here.
-import { CELL, GW, GH, DEPTH, NO_MANS_LAND } from './config.js';
+// The ground: a grid of cells holding dig depth, blueprint target depth, owner team, spoil
+// (dirt piles), craters and scorch marks, plus structures (dugouts, HQs, MG and mortar posts).
+import { CELL, GW, GH, NML_START, NML_END, STRUCT } from './config.js';
 import { clamp, rand } from './util.js';
 
-export const K_GROUND = 0, K_TRENCH = 1, K_DUGOUT = 2;
+export const K_GROUND = 0, K_TRENCH = 1, K_STRUCT = 2;
 const EPS = 0.03;
 
 export class World {
   constructor() {
     const n = GW * GH;
     this.depth = new Float32Array(n);   // how deep the cell is dug (1 = full fire trench)
-    this.target = new Float32Array(n);  // blueprint depth the player asked for
+    this.target = new Float32Array(n);  // blueprint depth ordered
     this.kind = new Uint8Array(n);
+    this.owner = new Int8Array(n).fill(-1); // team that ordered the works
     this.spoil = new Float32Array(n);   // dirt thrown up (parapet)
     this.crater = new Float32Array(n);
     this.scorch = new Float32Array(n);
     this.claim = new Int32Array(n).fill(-1); // soldier id digging this cell
-    this.dugoutId = new Int16Array(n).fill(-1);
-    this.dugouts = [];
-    this.nextDugout = 1;
-    this.work = new Set();   // cells that still need digging
+    this.structId = new Int16Array(n).fill(-1);
+    this.structs = [];
+    this.nextStruct = 1;
+    this.work = [new Set(), new Set()]; // cells still to dig, per team
     this.dirty = new Set();  // cells whose terrain image needs redrawing
     this.trees = [];
-    this.wire = [];
   }
 
   idx(x, y) { return y * GW + x; }
@@ -44,103 +44,120 @@ export class World {
 
   isWork(i) { return this.target[i] > this.depth[i] + EPS; }
   refreshWork(i) {
-    if (this.isWork(i)) this.work.add(i);
-    else this.work.delete(i);
+    this.work[0].delete(i);
+    this.work[1].delete(i);
+    const o = this.owner[i];
+    if (o >= 0 && this.isWork(i)) this.work[o].add(i);
   }
 
   // How much protection standing in this cell gives (0 = open ground, 1 = full trench).
   cover(i) { return Math.max(this.depth[i], this.crater[i] * 0.6); }
 
-  dugoutById(id) {
-    for (const d of this.dugouts) if (d.id === id) return d;
+  structById(id) {
+    for (const s of this.structs) if (s.id === id) return s;
     return null;
   }
+  structAt(i) { return this.structId[i] >= 0 ? this.structById(this.structId[i]) : null; }
+  // A finished dugout or HQ: men inside are protected and hidden.
   shelterAt(i) {
-    if (this.kind[i] !== K_DUGOUT) return null;
-    const d = this.dugoutById(this.dugoutId[i]);
-    return d && d.complete ? d : null;
+    const s = this.structAt(i);
+    return s && s.complete && (s.type === 'dugout' || s.type === 'hq') ? s : null;
   }
 
-  addBlueprint(i, target, kind) {
-    if (this.kind[i] === K_DUGOUT && kind !== K_DUGOUT) return;
+  addBlueprint(i, target, team) {
+    if (this.kind[i] === K_STRUCT) return;
+    if (this.owner[i] >= 0 && this.owner[i] !== team && this.depth[i] > 0.05) return; // someone else's trench
     if (target > this.target[i]) this.target[i] = target;
-    if (kind === K_DUGOUT || this.kind[i] === K_GROUND) this.kind[i] = kind;
+    this.kind[i] = K_TRENCH;
+    this.owner[i] = team;
     this.refreshWork(i);
   }
 
-  eraseCell(i) {
-    if (this.target[i] <= this.depth[i] + EPS) return; // nothing planned here
-    if (this.kind[i] === K_DUGOUT && this.dugoutId[i] >= 0) {
-      const d = this.dugoutById(this.dugoutId[i]);
-      if (d) this.removeDugout(d);
+  eraseCell(i, team) {
+    if (this.owner[i] !== team || !this.isWork(i)) return;
+    if (this.kind[i] === K_STRUCT) {
+      const s = this.structAt(i);
+      if (s && s.type !== 'hq' && !s.complete) this.removeStruct(s);
       return;
     }
     this.target[i] = this.depth[i] > 0.05 ? this.depth[i] : 0;
-    if (this.depth[i] <= 0.05) this.kind[i] = K_GROUND;
+    if (this.depth[i] <= 0.05) { this.kind[i] = K_GROUND; this.owner[i] = -1; }
     this.refreshWork(i);
   }
 
-  placeDugout(cx, cy) {
-    const w = 4, h = 3, x0 = cx - 2, y0 = cy - 1;
-    if (x0 < 1 || y0 < 1 || x0 + w >= GW - 1 || y0 + h >= GH - 1) return null;
+  canPlace(type, cx, cy) {
+    const { w, h } = STRUCT[type];
+    const x0 = cx - (w >> 1), y0 = cy - (h >> 1);
+    if (x0 < 1 || y0 < 1 || x0 + w >= GW - 1 || y0 + h >= GH - 1) return false;
     for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
-      if (this.kind[this.idx(x, y)] === K_DUGOUT) return null;
+      if (this.kind[this.idx(x, y)] === K_STRUCT) return false;
     }
-    const d = { id: this.nextDugout++, x0, y0, w, h, cells: [], complete: false, hp: 1 };
+    return true;
+  }
+
+  placeStruct(type, team, cx, cy, built = false) {
+    if (!this.canPlace(type, cx, cy)) return null;
+    const { w, h, depth } = STRUCT[type];
+    const x0 = cx - (w >> 1), y0 = cy - (h >> 1);
+    const s = { id: this.nextStruct++, type, team, x0, y0, w, h, cells: [], complete: false, hp: 1, crew: [], target: null, cd: 0, aim: team === 0 ? 0 : Math.PI, burst: 0 };
     for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
       const i = this.idx(x, y);
-      d.cells.push(i);
-      this.kind[i] = K_DUGOUT;
-      this.dugoutId[i] = d.id;
-      this.target[i] = Math.max(this.target[i], DEPTH.dugout);
+      s.cells.push(i);
+      this.kind[i] = K_STRUCT;
+      this.structId[i] = s.id;
+      this.owner[i] = team;
+      this.target[i] = Math.max(this.target[i], depth);
+      if (built) this.depth[i] = this.target[i];
       this.refreshWork(i);
       this.touch(i);
     }
-    this.dugouts.push(d);
-    this.checkDugout(d);
-    return d;
+    this.structs.push(s);
+    this.checkStruct(s);
+    return s;
   }
 
-  removeDugout(d) {
-    for (const i of d.cells) {
-      this.dugoutId[i] = -1;
+  removeStruct(s) {
+    for (const i of s.cells) {
+      this.structId[i] = -1;
       const dug = this.depth[i] > 0.05;
       this.target[i] = dug ? this.depth[i] : 0;
       this.kind[i] = dug ? K_TRENCH : K_GROUND;
+      if (!dug) this.owner[i] = -1;
       this.refreshWork(i);
       this.touch(i);
     }
-    this.dugouts.splice(this.dugouts.indexOf(d), 1);
+    this.structs.splice(this.structs.indexOf(s), 1);
   }
 
-  checkDugout(d) {
-    d.complete = d.cells.every((c) => this.depth[c] >= this.target[c] - EPS - 0.01);
+  checkStruct(s) {
+    s.complete = s.cells.every((c) => this.depth[c] >= this.target[c] - EPS - 0.01);
   }
 
-  collapseDugout(d) {
-    for (const i of d.cells) {
+  // A heavy hit wrecks the structure: it caves in and must be dug out again.
+  wreckStruct(s) {
+    for (const i of s.cells) {
       this.depth[i] *= 0.35;
       this.spoil[i] = Math.min(1, this.spoil[i] + 0.3);
       this.refreshWork(i);
       this.touch(i);
     }
-    d.complete = false;
-    d.hp = 1;
+    s.complete = false;
+    s.hp = 1;
+    s.art = null;
   }
 
-  // Where the dirt from digging cell i goes: the nearest open cell to the north (towards the enemy),
-  // which builds the parapet. Falls back to the south side.
+  // Where the dirt from digging cell i goes: the nearest open cell towards the enemy,
+  // which builds the parapet. Falls back to the rear.
   spoilCell(i) {
     const x = i % GW, y = (i / GW) | 0;
-    for (let k = 1; k <= 4; k++) {
-      const yy = y - k; if (yy < 0) break;
-      const j = yy * GW + x;
-      if (this.target[j] <= 0 && this.depth[j] < 0.1) return j;
-    }
-    for (let k = 1; k <= 4; k++) {
-      const yy = y + k; if (yy >= GH) break;
-      const j = yy * GW + x;
-      if (this.target[j] <= 0 && this.depth[j] < 0.1) return j;
+    const dir = this.owner[i] === 1 ? -1 : 1;
+    for (const d of [dir, -dir]) {
+      for (let k = 1; k <= 4; k++) {
+        const xx = x + d * k;
+        if (xx < 0 || xx >= GW) break;
+        const j = y * GW + xx;
+        if (this.target[j] <= 0 && this.depth[j] < 0.1) return j;
+      }
     }
     return -1;
   }
@@ -156,9 +173,9 @@ export class World {
     this.refreshWork(i);
     const sp = this.spoilCell(i);
     if (sp >= 0) { this.spoil[sp] = Math.min(1.2, this.spoil[sp] + a * 0.5); this.touch(sp); }
-    if (this.kind[i] === K_DUGOUT) {
-      const d = this.dugoutById(this.dugoutId[i]);
-      if (d) this.checkDugout(d);
+    if (this.kind[i] === K_STRUCT) {
+      const s = this.structAt(i);
+      if (s) this.checkStruct(s);
     }
     return a;
   }
@@ -181,7 +198,8 @@ export class World {
     return false;
   }
 
-  // Shell impact: collapses trench walls, makes craters, throws dirt.
+  // Shell impact: collapses trench walls, makes craters, throws dirt. Finished structures are
+  // handled by the caller (they take hit points instead).
   blast(wx, wy, r) {
     const cx = wx / CELL, cy = wy / CELL;
     const x0 = Math.max(0, Math.floor(cx - r - 1)), x1 = Math.min(GW - 1, Math.ceil(cx + r + 1));
@@ -190,14 +208,12 @@ export class World {
       const i = y * GW + x;
       const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / r;
       if (d > 1.35) continue;
-      if (this.kind[i] === K_DUGOUT && this.shelterAt(i)) continue;
+      const st = this.structAt(i);
+      if (st && st.complete) continue;
       if (d <= 1) {
         const f = 1 - d;
-        if (this.depth[i] > 0.1) {
-          this.depth[i] = Math.max(0, this.depth[i] - 0.5 * f * f - 0.1 * f);
-        } else {
-          this.crater[i] = Math.min(1, this.crater[i] + 0.6 * f * f + 0.15);
-        }
+        if (this.depth[i] > 0.1) this.depth[i] = Math.max(0, this.depth[i] - 0.5 * f * f - 0.1 * f);
+        else this.crater[i] = Math.min(1, this.crater[i] + 0.6 * f * f + 0.15);
         this.scorch[i] = Math.min(1, this.scorch[i] + 0.8 * f + 0.1);
         this.spoil[i] = Math.max(0, this.spoil[i] - 0.3 * f);
       } else {
@@ -224,58 +240,21 @@ export class World {
     }
   }
 
-  stampPath(pts, r, depth, dug) {
-    for (let k = 0; k < pts.length - 1; k++) {
-      const [ax, ay] = pts[k], [bx, by] = pts[k + 1];
-      const len = Math.hypot(bx - ax, by - ay);
-      const steps = Math.max(1, Math.ceil(len / 0.4));
-      for (let s = 0; s <= steps; s++) {
-        const px = ax + (bx - ax) * (s / steps), py = ay + (by - ay) * (s / steps);
-        for (let y = Math.floor(py - r); y <= Math.ceil(py + r); y++) {
-          for (let x = Math.floor(px - r); x <= Math.ceil(px + r); x++) {
-            if (!this.inb(x, y)) continue;
-            if (Math.hypot(x + 0.5 - px, y + 0.5 - py) > r) continue;
-            const i = y * GW + x;
-            this.kind[i] = K_TRENCH;
-            this.target[i] = Math.max(this.target[i], depth);
-            if (dug) this.depth[i] = Math.max(this.depth[i], depth);
-            this.refreshWork(i);
-          }
-        }
-      }
-    }
-  }
-
   generate() {
-    // Enemy trench line along the top, already dug, with its parapet facing us (south).
-    const pts = [];
-    for (let x = -3, k = 0; x < GW + 6; k++) {
-      pts.push([x, 5 + (k % 2 ? 2.6 : -0.6) + rand(-0.4, 0.4)]);
-      x += rand(5, 8);
+    const a = GW * NML_START, b = GW * NML_END;
+    // Old shell holes in no man's land, a few scattered behind each line.
+    for (let i = 0; i < 90; i++) this.makeCrater(rand(a - 4, b + 4), rand(3, GH - 3), rand(1.2, 2.8), rand(0.5, 1));
+    for (let i = 0; i < 14; i++) this.makeCrater(rand(6, GW - 6), rand(4, GH - 4), rand(1, 1.8), rand(0.3, 0.6));
+    // Shattered stumps out front, living bushes and trees in the rear areas.
+    for (let i = 0; i < 18; i++) this.trees.push({ type: 'stump', x: rand(a, b) * CELL, y: rand(4, GH - 4) * CELL, r: rand(2, 3.5) });
+    for (let i = 0; i < 36; i++) {
+      const left = i % 2 === 0;
+      const x = left ? rand(2, a - 18) : rand(b + 18, GW - 2);
+      this.trees.push({ type: 'bush', x: x * CELL, y: rand(3, GH - 3) * CELL, r: rand(5, 11) });
     }
-    this.stampPath(pts, 1.1, 1.0, true);
-    for (let x = 0; x < GW; x++) {
-      for (let y = 1; y < 16; y++) {
-        const i = this.idx(x, y);
-        if (this.depth[i] > 0.5) continue;
-        const up = this.depth[this.idx(x, y - 1)] > 0.5 || (y > 1 && this.depth[this.idx(x, y - 2)] > 0.5);
-        if (up) this.spoil[i] = Math.max(this.spoil[i], 0.9);
-      }
+    for (let i = 0; i < 8; i++) {
+      const x = i % 2 === 0 ? rand(2, 14) : rand(GW - 14, GW - 2);
+      this.trees.push({ type: 'tree', x: x * CELL, y: rand(4, GH - 4) * CELL, r: rand(12, 18) });
     }
-
-    // Barbed wire belt in front of the enemy trench.
-    const wirePts = [];
-    for (let x = -10; x < GW * CELL + 20; x += rand(30, 60)) wirePts.push([x, 15 * CELL + rand(-10, 10)]);
-    this.wire.push(wirePts);
-
-    // Old shell holes in no man's land, a few scattered behind the line.
-    const nml = GH * NO_MANS_LAND;
-    for (let i = 0; i < 75; i++) this.makeCrater(rand(2, GW - 2), rand(10, nml), rand(1.2, 2.8), rand(0.5, 1));
-    for (let i = 0; i < 10; i++) this.makeCrater(rand(4, GW - 4), rand(nml, GH * 0.9), rand(1, 1.8), rand(0.3, 0.6));
-
-    // Shattered stumps out front, living bushes and trees in the rear.
-    for (let i = 0; i < 16; i++) this.trees.push({ type: 'stump', x: rand(10, GW * CELL - 10), y: rand(12 * CELL, nml * CELL), r: rand(2, 3.5) });
-    for (let i = 0; i < 26; i++) this.trees.push({ type: 'bush', x: rand(10, GW * CELL - 10), y: rand(GH * CELL * 0.62, GH * CELL - 10), r: rand(5, 11) });
-    for (let i = 0; i < 6; i++) this.trees.push({ type: 'tree', x: rand(10, GW * CELL - 10), y: rand(GH * CELL * 0.8, GH * CELL - 6), r: rand(12, 18) });
   }
 }

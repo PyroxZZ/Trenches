@@ -1,0 +1,136 @@
+// The computer opponent. At nightfall it looks at the field and issues the same commands a
+// player can (dig, build, order sections, fire missions, barrages), so a human can take its
+// seat later without any change to the game.
+import { CELL, GW, GH, DEPTH, RANGE, NML_START, NML_END, fwdX } from './config.js';
+import { random, rand, pick } from './util.js';
+
+export class AIPlayer {
+  constructor(team) {
+    this.team = team;
+    this.attackSquad = -1;
+    this.built = { mg: 0, mortar: 0, dugout: 0 };
+  }
+
+  plan(g) {
+    const team = this.team, d = fwdX(team), w = g.world;
+    const fx = g.frontX(team), efx = g.frontX(1 - team);
+    const cmd = (c) => g.issue({ team, ...c });
+    const mine = g.squads.filter((s) => s.team === team);
+    const able = (sq) => sq.members.filter((m) => m.alive && !m.downed && !m.post);
+    const myMen = g.soldiers.filter((s) => s.team === team && s.alive && !s.downed).length;
+    const theirMen = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed).length;
+    const posts = (type) => w.structs.filter((p) => p.team === team && p.type === type);
+
+    // --- Engineering: machine guns covering the front, a mortar behind, more dugouts.
+    if (posts('mg').length < 2 && g.turn <= 6) {
+      const cy = Math.round(GH * (posts('mg').length ? rand(0.6, 0.75) : rand(0.25, 0.4)));
+      const cx = fx + d * 1;
+      if (cmd({ t: 'build', kind: 'mg', cx, cy })) {
+        cmd({ t: 'dig', pts: [{ x: (cx - d * 1) * CELL, y: cy * CELL }, { x: (fx - d * 3) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
+      }
+    }
+    if (posts('mortar').length < 1 + (g.turn > 4 ? 1 : 0)) {
+      const cy = Math.round(GH * rand(0.35, 0.65));
+      const cx = fx - d * 14;
+      if (cmd({ t: 'build', kind: 'mortar', cx, cy })) {
+        cmd({ t: 'dig', pts: [{ x: (cx + d * 1) * CELL, y: cy * CELL }, { x: (cx + d * 6) * CELL, y: (cy + 3) * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
+      }
+    }
+    if (g.turn === 2 || g.turn === 5) {
+      // A support line behind the front, zigzagged.
+      const x = fx - d * 9;
+      const y0 = rand(10, 30), y1 = y0 + rand(40, 70);
+      const pts = [];
+      for (let y = y0, k = 0; y <= Math.min(GH - 6, y1); y += 7, k++) pts.push({ x: (x + (k % 2 ? 2 : -2)) * CELL, y: y * CELL });
+      if (pts.length > 1) cmd({ t: 'dig', pts, r: 0.9, depth: DEPTH.trench });
+    }
+    if (g.turn === 3) cmd({ t: 'build', kind: 'dugout', cx: fx - d * 7, cy: Math.round(GH * 0.5) });
+
+    // --- Where is the player? Men in no man's land are an attack coming in.
+    const enemies = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed);
+    const inNML = enemies.filter((s) => {
+      const cx = s.x / CELL;
+      return cx > GW * NML_START && cx < GW * NML_END;
+    });
+
+    // --- Fire support. Mortars hit whatever is most dangerous in range.
+    const mortars = posts('mortar').filter((p) => p.complete);
+    if (mortars.length) {
+      const [mx, my] = g.postCenter(mortars[0]);
+      const inRange = (x, y) => Math.hypot(x - mx, y - my) / CELL < RANGE.mortar;
+      const theirMG = w.structs.filter((p) => p.team !== team && p.type === 'mg' && p.complete && inRange(...g.postCenter(p)));
+      let target = null;
+      if (inNML.length) target = cluster(inNML);
+      else if (theirMG.length) { const [x, y] = g.postCenter(pick(theirMG)); target = { x, y }; }
+      else {
+        const near = enemies.filter((s) => inRange(s.x, s.y) && s.inDugout < 0);
+        if (near.length) target = cluster(near);
+      }
+      if (target) cmd({ t: 'fire', x: target.x, y: target.y });
+    }
+
+    // --- Attack when stronger, softening the objective up with the guns first.
+    const att = g.squads[this.attackSquad];
+    if (att && att.team === team && att.order && att.order.kind === 'attack') {
+      // Attack under way. If it has bled out, pull the survivors back.
+      if (able(att).length < 3) cmd({ t: 'order', squad: att.id, kind: 'move', x: (fx + 0.5) * CELL, y: att.order.y });
+    } else {
+      this.attackSquad = -1;
+      const ready = mine.filter((sq) => able(sq).length >= 6 && !sq.order);
+      const keen = g.turn >= 3 && (myMen > theirMen * 1.15 || (g.turn >= 5 && random() < 0.35));
+      if (keen && ready.length >= 2 && !inNML.length) {
+        // Pick the weakest stretch of their front.
+        let bestY = GH / 2, bestN = 1e9;
+        for (let y = 12; y < GH - 12; y += 8) {
+          let n = 0;
+          for (const s of enemies) if (Math.abs(s.y / CELL - y) < 12 && Math.abs(s.x / CELL - efx) < 15) n++;
+          n += random() * 2;
+          if (n < bestN) { bestN = n; bestY = y; }
+        }
+        const sq = ready.sort((a, b) => Math.abs(g.squadCentre(a).y / CELL - bestY) - Math.abs(g.squadCentre(b).y / CELL - bestY))[0];
+        cmd({ t: 'order', squad: sq.id, kind: 'attack', x: (efx + 0.5) * CELL, y: bestY * CELL });
+        this.attackSquad = sq.id;
+        if (g.charges[team] > 0) cmd({ t: 'barrage', x: (efx + 0.5) * CELL, y: bestY * CELL });
+      }
+    }
+
+    // --- Defence: bring reserves to meet an attack, and hold the line with everyone else.
+    if (inNML.length >= 3) {
+      const c = cluster(inNML);
+      for (const sq of mine) {
+        if (sq.id === this.attackSquad || !able(sq).length) continue;
+        const sc = g.squadCentre(sq);
+        if (Math.abs(sc.x / CELL - fx) > 8) cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx + 0.5) * CELL, y: c.y });
+      }
+      if (g.charges[team] > 0 && !g.barrages.some((b) => b.team === team)) cmd({ t: 'barrage', x: c.x, y: c.y });
+    } else {
+      // Reinforcements and stragglers far from the front go up to it, spread along its length.
+      const holders = mine.filter((sq) => sq.id !== this.attackSquad && able(sq).length);
+      holders.forEach((sq, k) => {
+        const sc = g.squadCentre(sq);
+        if (!sc) return;
+        const want = GH * ((k + 1) / (holders.length + 1));
+        if (Math.abs(sc.x / CELL - fx) > 10 || (sq.order === null && Math.abs(sc.y / CELL - want) > 30)) {
+          cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx + 0.5) * CELL, y: want * CELL });
+        }
+      });
+    }
+
+    // Barrage the player's busiest spot if there is one to spare and nothing better to do with it.
+    if (g.charges[team] > 1) {
+      const front = enemies.filter((s) => Math.abs(s.x / CELL - efx) < 12);
+      if (front.length >= 4) { const c = cluster(front); cmd({ t: 'barrage', x: c.x, y: c.y }); }
+    }
+  }
+}
+
+// The point with the most men within 6 cells of it.
+function cluster(men) {
+  let best = men[0], bn = -1;
+  for (const a of men) {
+    let n = 0;
+    for (const b of men) if (Math.hypot(a.x - b.x, a.y - b.y) < CELL * 6) n++;
+    if (n > bn) { bn = n; best = a; }
+  }
+  return { x: best.x, y: best.y };
+}

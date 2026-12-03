@@ -4,12 +4,18 @@
 // Local frame: +x is the way he faces, +y is his right. Units are world units (8 = one cell).
 import { clamp, lerp, easeOut } from './util.js';
 
-const COL = {
+const COL0 = {
   uniform: '#5d5b3b', uniformHi: 'rgba(255,250,210,0.08)', trousers: '#4a4930', sleeve: '#55533a',
   helmet: '#4b4e37', rim: '#33352a', skin: '#c99d78', hair: '#3b2a1c', boot: '#221a12',
   pack: '#4a452c', strap: '#38341f', wood: '#6e4b2c', metal: '#2b2b2b', blade: '#8f949a', handle: '#8a6a40',
 };
-const SQUAD_MARK = ['#e0cf98', '#a3c4e0', '#e0a08a', '#acd494', '#d8aad4'];
+// The enemy wears a cooler grey-green and a darker helmet so the sides read apart at a glance.
+const COL1 = {
+  ...COL0, uniform: '#5f655a', uniformHi: 'rgba(230,240,255,0.07)', trousers: '#4b5049', sleeve: '#596056',
+  helmet: '#3f4440', rim: '#2a2e2b', pack: '#55503e', strap: '#3a3a30',
+};
+let COL = COL0;
+const SQUAD_MARK = [['#e0cf98', '#a3c4e0', '#acd494', '#d8aad4'], ['#e0a08a', '#e6c07a', '#c99ad8', '#9ad8c8']];
 
 // Shovel cycle: [time, upper-body twist, blade reach, blade lift]
 const DIG = [[0, 0.22, 4.5, 0], [0.25, 0.3, 4.0, -0.25], [0.45, 0.5, 3.4, 0.35], [0.62, -0.12, 8.6, 0.95], [0.8, 0, 6.2, 0.4], [1, 0.22, 4.5, 0]];
@@ -67,13 +73,14 @@ function drawHead(ctx, s, hx, hy, localAng, scale, bare) {
     ctx.strokeStyle = COL.rim; ctx.lineWidth = 0.5;
     ctx.beginPath(); ctx.ellipse(0.2, 0, 2.65, 2.5, 0, 0, 6.2832); ctx.stroke();
     circ(ctx, -0.4, -0.7, 0.95, 'rgba(255,255,225,0.13)');
-    circ(ctx, -1.6, 0, 0.55, SQUAD_MARK[s.squad.id % SQUAD_MARK.length]);
+    circ(ctx, -1.6, 0, 0.55, SQUAD_MARK[s.team][s.squad.n % 4]);
     if (s.isNCO) line(ctx, -0.9, -1.8, -0.9, 1.8, 0.55, '#ece3c4');
   }
   ctx.restore();
 }
 
 export function drawSoldier(ctx, s, t, selected) {
+  COL = s.team === 1 ? COL1 : COL0;
   ctx.save();
   ctx.translate(s.x, s.y);
   ctx.lineCap = 'round';
@@ -134,6 +141,17 @@ export function drawSoldier(ctx, s, t, selected) {
     R = [0.9, 2.0];
     L = [lerp(R[0], bx, 0.55), lerp(R[1], by, 0.55) - 0.6];
     shovel = { x1: R[0] - 0.8, y1: R[1] + 0.3, x2: bx, y2: by, lift };
+  } else if (s.posture === 'aim') {
+    // Rifle shouldered and pointed, cheek on the stock. Kicks back when he fires.
+    rifleBack = false;
+    const kick = Math.max(0, 1 - (t - (s.shotAt || -9)) * 7) * 1.2;
+    rifle = [1.0 - kick, 1.3, 11.2 - kick, 0.25]; R = [1.4 - kick, 1.7]; L = [6.0 - kick, 0.55];
+  } else if (s.posture === 'mg') {
+    // Gunner behind the gun: both hands forward on the grips.
+    L = [4.2, -0.9]; R = [4.2, 0.9];
+  } else if (s.posture === 'mortar') {
+    const w = Math.sin(t * 2 + s.seed * 5) * 0.4;
+    L = [3.6 + w, -1.4]; R = [3.4 - w, 1.4];
   } else if (s.posture === 'ready' || prone > 0.5) {
     rifleBack = false;
     if (prone > 0.5) { rifle = [1.5, 1.0, 11.5, 0.4]; R = [2.2, 1.3]; L = [6.2, 0.7]; }
@@ -192,6 +210,7 @@ export function drawSoldier(ctx, s, t, selected) {
 }
 
 function drawLying(ctx, s, t) {
+  COL = s.team === 1 ? COL1 : COL0;
   const f = easeOut(s.fallT);
   if (s.bleed > 0.02) ell(ctx, -0.5, 0.8, 3 + s.bleed * 3.5, 2.6 + s.bleed * 2.6, `rgba(72,20,14,${(0.38 * s.bleed).toFixed(3)})`, s.angle);
   ctx.rotate(s.angle + s.fallSpin * (1 - f));

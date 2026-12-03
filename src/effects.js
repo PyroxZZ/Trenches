@@ -1,6 +1,6 @@
 // Particles: flying dirt (with a fake height so it arcs and casts a shadow), smoke, flashes.
 import { CELL } from './config.js';
-import { rand, pick } from './util.js';
+import { vrand as rand, vpick as pick } from './util.js';
 
 const G = 420;
 const WIND = 5;
@@ -12,13 +12,13 @@ export class FX {
 
   add(p) { if (this.list.length < 2200) this.list.push(p); }
 
-  explosion(x, y) {
-    this.add({ t: 'flash', x, y, r: CELL * 3.4, life: 0.16, max: 0.16 });
-    for (let i = 0; i < 46; i++) {
-      const a = rand(0, Math.PI * 2), sp = rand(15, 120);
+  explosion(x, y, scale = 1) {
+    this.add({ t: 'flash', x, y, r: CELL * 3.4 * scale, life: 0.16, max: 0.16 });
+    for (let i = 0; i < 46 * scale; i++) {
+      const a = rand(0, Math.PI * 2), sp = rand(15, 120) * scale;
       this.add({ t: 'dirt', x, y, z: 2, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, vz: rand(60, 240), s: rand(0.7, 2.3), c: pick(DIRT), life: rand(1.6, 2.6), max: 2.6 });
     }
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 11 * scale; i++) {
       const a = rand(0, 6.28), sp = rand(4, 28);
       this.add({ t: 'smoke', x: x + rand(-4, 4), y: y + rand(-4, 4), vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: rand(4, 8), gr: rand(5, 11), life: rand(2.5, 4.8), max: 4.8, c: pick(SMOKE), a0: rand(0.35, 0.6) });
     }
@@ -36,6 +36,18 @@ export class FX {
       this.add({ t: 'dirt', x: x0, y: y0, z: 5, vx: (tx - x0) / T, vy: (ty - y0) / T, vz: (G * T) / 2 - 5 / T, s: rand(0.6, 1.4), c: pick(DIRT), life: T + 0.7, max: T + 0.7 });
     }
     this.add({ t: 'smoke', x: x1, y: y1, vx: rand(-3, 3), vy: rand(-3, 3), r: 1.5, gr: 3, life: 1.2, max: 1.2, c: '#8a7656', a0: 0.25, delay: 0.4 });
+  }
+
+  // Rifle or MG shot: muzzle flash plus a faint tracer streak to where the round went.
+  shot(x0, y0, x1, y1, mg) {
+    this.add({ t: 'muzzle', x: x0, y: y0, a: Math.atan2(y1 - y0, x1 - x0), life: 0.07, max: 0.07, s: mg ? 1.3 : 1 });
+    this.add({ t: 'tracer', x: x0, y: y0, x1, y1, life: mg ? 0.12 : 0.09, max: mg ? 0.12 : 0.09, mg });
+    if (Math.random() < 0.5) this.add({ t: 'smoke', x: x0, y: y0, vx: rand(-3, 3), vy: rand(-3, 3), r: 0.8, gr: 2.5, life: 0.9, max: 0.9, c: '#cfcac0', a0: 0.25 });
+  }
+
+  // A bullet striking the ground.
+  kick(x, y) {
+    for (let i = 0; i < 3; i++) this.add({ t: 'dirt', x, y, z: 0.5, vx: rand(-15, 15), vy: rand(-15, 15), vz: rand(30, 70), s: rand(0.5, 1), c: pick(DIRT), life: 0.6, max: 0.6 });
   }
 
   puff(x, y) {
@@ -108,6 +120,25 @@ export class FX {
         g.addColorStop(1, 'rgba(255,120,40,0)');
         ctx.fillStyle = g;
         ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 1.4, 0, 6.2832); ctx.fill();
+      } else if (p.t === 'muzzle') {
+        const k = p.life / p.max;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.a);
+        ctx.fillStyle = `rgba(255,220,140,${0.9 * k})`;
+        ctx.beginPath(); ctx.moveTo(0, -0.9 * p.s); ctx.lineTo(4 * p.s, 0); ctx.lineTo(0, 0.9 * p.s); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = `rgba(255,250,220,${k})`;
+        ctx.beginPath(); ctx.arc(0, 0, 0.9 * p.s, 0, 6.2832); ctx.fill();
+        ctx.restore();
+      } else if (p.t === 'tracer') {
+        const k = p.life / p.max;
+        ctx.strokeStyle = p.mg ? `rgba(255,200,120,${0.55 * k})` : `rgba(255,240,200,${0.35 * k})`;
+        ctx.lineWidth = p.mg ? 0.5 : 0.35;
+        const t0 = 1 - k;
+        ctx.beginPath();
+        ctx.moveTo(p.x + (p.x1 - p.x) * t0 * 0.6, p.y + (p.y1 - p.y) * t0 * 0.6);
+        ctx.lineTo(p.x + (p.x1 - p.x) * Math.min(1, t0 + 0.5), p.y + (p.y1 - p.y) * Math.min(1, t0 + 0.5));
+        ctx.stroke();
       } else if (p.t === 'spark') {
         ctx.strokeStyle = 'rgba(255,210,120,0.9)';
         ctx.lineWidth = 0.6;

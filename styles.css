@@ -10,7 +10,39 @@ html, body {
 
 .panel {
   position: fixed; top: calc(env(safe-area-inset-top) + 12px);
-  display: flex; flex-direction: column; gap: 8px; z-index: 5;
+  display: flex; flex-direction: column; gap: 6px; z-index: 5;
+  max-height: calc(100% - 70px); overflow-y: auto; scrollbar-width: none;
+}
+.panel .sep { height: 2px; margin: 2px 10px; background: rgba(255, 240, 200, 0.18); border-radius: 1px; flex: none; }
+.panel button { flex: none; position: relative; }
+.panel button.cmd .ic { color: #f0b48a; }
+.panel button.cmd.active .ic { color: #7a2a14; }
+.panel button:disabled { opacity: 0.4; }
+.panel button .badge {
+  position: absolute; top: 4px; right: 6px; font: 700 11px -apple-system, system-ui, sans-serif;
+  background: #8a2a1c; color: #fff; border-radius: 8px; padding: 1px 5px;
+}
+.panel button.turn { height: 76px; background: rgba(60, 52, 36, 0.9); overflow: hidden; }
+.panel button.turn::after {
+  content: ''; position: absolute; left: 0; bottom: 0; height: 4px; width: calc(var(--p, 0) * 100%);
+  background: #d6be82;
+}
+.panel button.turn.ready { background: #d6be82; color: #1d1810; border-color: #f4e2aa; animation: glow 1.4s ease-in-out infinite alternate; }
+@keyframes glow { from { box-shadow: 0 0 0 rgba(240, 210, 140, 0); } to { box-shadow: 0 0 18px rgba(240, 210, 140, 0.6); } }
+#toast {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 52px);
+  background: rgba(40, 34, 24, 0.94); border: 1px solid rgba(255, 240, 200, 0.2);
+  padding: 8px 16px; border-radius: 12px; font-size: 14px; z-index: 7; pointer-events: none;
+}
+#over {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center;
+  width: min(380px, 80vw); background: rgba(24, 20, 14, 0.95); border: 1px solid rgba(255, 240, 200, 0.25);
+  border-radius: 18px; padding: 22px 24px; z-index: 11;
+}
+#over h2 { margin: 0 0 6px; font-size: 30px; letter-spacing: 0.06em; }
+#over button {
+  margin-top: 10px; width: 100%; height: 48px; border: 0; border-radius: 12px;
+  background: #d6be82; color: #1d1810; font: 700 16px -apple-system, system-ui, sans-serif;
 }
 .panel.left { left: calc(env(safe-area-inset-left) + 12px); }
 .panel.right { right: calc(env(safe-area-inset-right) + 12px); }
@@ -18,7 +50,7 @@ body.lefty .panel.left { left: auto; right: calc(env(safe-area-inset-right) + 12
 body.lefty .panel.right { right: auto; left: calc(env(safe-area-inset-left) + 12px); }
 
 .panel button {
-  width: 66px; height: 60px; border-radius: 14px;
+  width: 66px; height: 54px; border-radius: 14px;
   border: 1px solid rgba(255, 240, 200, 0.14);
   background: rgba(28, 24, 18, 0.8); color: #eee6d2;
   font: 600 11px/1.1 -apple-system, system-ui, sans-serif;

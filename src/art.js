@@ -124,14 +124,59 @@ export function renderDugout(d, side, dmg) {
   else ctx.fillRect(door[0] + dd - 0.3, door[1] - 1, 1.1, dw + 2);
 
   // One row of sandbags along the enemy-facing edge, like the trench parapet.
-  for (let x = 2; x < W - 0.5; x += 4) {
-    if (side === 'n' && x > W / 2 - dw / 2 - 2 && x < W / 2 + dw / 2 + 2) continue;
+  const frontSide = d.team === 1 ? 'w' : 'e';
+  const fx = d.team === 1 ? -0.4 : W + 0.4;
+  for (let y = 2; y < H - 0.5; y += 4) {
+    if (side === frontSide && y > H / 2 - dw / 2 - 2 && y < H / 2 + dw / 2 + 2) continue;
     const t = r();
-    sandbag(ctx, x + (t - 0.5) * 0.6, -0.4 + (r() - 0.5) * 0.5, 3.9, 2.1, (t - 0.5) * 0.25, BAG_TONES[(t * BAG_TONES.length) | 0]);
+    sandbag(ctx, fx + (r() - 0.5) * 0.5, y + (t - 0.5) * 0.6, 3.9, 2.1, Math.PI / 2 + (t - 0.5) * 0.25, BAG_TONES[(t * BAG_TONES.length) | 0]);
   }
   if (dmg >= 2) sandbag(ctx, W * 0.7, H + 1.5, 3.9, 2.1, 1.1, BAG_TONES[1]);
 
   return { canvas: c, ox: -M, oy: -M, w: W + M * 2, h: H + M * 2 };
+}
+
+// MG or mortar emplacement: a ring of sandbags round the pit, open at the rear for the crew.
+// The weapon itself is drawn live on top (it turns to aim).
+export function renderPost(p) {
+  const W = p.w * CELL, H = p.h * CELL;
+  const m = 6;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil((W + m * 2) * S);
+  c.height = Math.ceil((H + m * 2) * S);
+  const ctx = c.getContext('2d');
+  const r = rng(p.id * 104729 + 7);
+  ctx.setTransform(S, 0, 0, S, m * S, m * S);
+  const cx = W / 2, cy = H / 2;
+  const R = p.type === 'mg' ? 8.2 : 8.8;
+  // Dark pit floor.
+  ctx.fillStyle = 'rgba(30,22,14,0.55)';
+  ctx.beginPath(); ctx.arc(cx, cy, R - 1.6, 0, 6.2832); ctx.fill();
+  if (p.type === 'mortar') {
+    // A couple of ammunition boxes in the pit.
+    for (let k = 0; k < 2; k++) {
+      const a = (p.team === 1 ? 0 : Math.PI) + (k ? 0.7 : -0.7);
+      ctx.save();
+      ctx.translate(cx + Math.cos(a) * 4.2, cy + Math.sin(a) * 4.2);
+      ctx.rotate(a);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(-1.2, -0.8, 2.6, 1.9);
+      ctx.fillStyle = '#5b5a3c'; ctx.fillRect(-1.4, -1.0, 2.6, 1.9);
+      ctx.fillStyle = 'rgba(255,240,200,0.15)'; ctx.fillRect(-1.4, -1.0, 2.6, 0.4);
+      ctx.restore();
+    }
+  }
+  // Sandbag ring, with a gap facing the rear.
+  const rear = p.team === 1 ? 0 : Math.PI;
+  const n = 11;
+  for (let k = 0; k < n; k++) {
+    const a = (k / n) * Math.PI * 2;
+    let d = a - rear;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    if (Math.abs(d) < 0.5) continue;
+    const t = r();
+    sandbag(ctx, cx + Math.cos(a) * R, cy + Math.sin(a) * R, 4.2, 2.3, a + Math.PI / 2 + (t - 0.5) * 0.2, BAG_TONES[(t * BAG_TONES.length) | 0]);
+  }
+  return { canvas: c, ox: -m, oy: -m, w: W + m * 2, h: H + m * 2 };
 }
 
 // World positions of the doorway (lantern light) and the stove vent (smoke).
