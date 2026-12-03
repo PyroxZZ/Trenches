@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trenches">
+<meta name="theme-color" content="#1d1a14">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+<title>Trenches</title>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="toolbar" class="panel left">
+  <button class="tool active" data-tool="trench"><span class="ic">✎</span><span class="lbl">Trench</span></button>
+  <button class="tool" data-tool="crawl"><span class="ic">┅</span><span class="lbl">Shallow</span></button>
+  <button class="tool" data-tool="dugout"><span class="ic">▣</span><span class="lbl">Dugout</span></button>
+  <button class="tool" data-tool="erase"><span class="ic">⌫</span><span class="lbl">Erase</span></button>
+  <button class="tool" data-tool="pan"><span class="ic">✥</span><span class="lbl">Move</span></button>
+</div>
+
+<div id="actions" class="panel right">
+  <button id="btn-barrage" class="danger"><span class="ic">✸</span><span class="lbl">Barrage</span></button>
+  <button id="btn-reinforce"><span class="ic">+</span><span class="lbl">Squad</span></button>
+  <button id="btn-pause"><span class="ic">❚❚</span><span class="lbl">Pause</span></button>
+  <button id="btn-speed"><span class="ic">»</span><span class="lbl">1×</span></button>
+  <button id="btn-sound"><span class="ic">♪</span><span class="lbl">Sound</span></button>
+  <button id="btn-hand"><span class="ic">⇄</span><span class="lbl">Swap</span></button>
+  <button id="btn-reset"><span class="ic">↺</span><span class="lbl">Reset</span></button>
+</div>
+
+<div id="banner" hidden></div>
+<div id="status"></div>
+<div id="info" hidden></div>
+
+<div id="hint">
+  <h2>Dig in.</h2>
+  <p><b>Draw trenches</b> with your Pencil or finger. Your men dig whatever you chalk out, throwing the dirt up as a parapet facing the enemy (north).</p>
+  <p><b>Zigzag them.</b> A shell landing in a straight trench sends shrapnel all along it. The bends stop it.</p>
+  <p><b>Dugouts</b> keep men safe under shelling. Press <b>Barrage</b> to test your line.</p>
+  <p>Pinch with two fingers to zoom and move. Once you use a Pencil, one finger moves the map too. Tap a soldier to see who he is.</p>
+  <button id="hint-ok">Got it</button>
+</div>
+
+<div id="err" hidden></div>
+<script>
+  // Show errors on screen: there is no console on an iPad home-screen app.
+  (function () {
+    var el = document.getElementById('err');
+    function show(msg) { el.hidden = false; el.textContent += msg + '\n'; }
+    window.addEventListener('error', function (e) { show('Error: ' + e.message + ' (' + (e.filename || '').split('/').pop() + ':' + e.lineno + ')'); });
+    window.addEventListener('unhandledrejection', function (e) { show('Promise: ' + (e.reason && e.reason.message || e.reason)); });
+    el.addEventListener('click', function () { el.hidden = true; el.textContent = ''; });
+  })();
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

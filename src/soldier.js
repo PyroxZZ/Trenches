@@ -1,0 +1,658 @@
+// Soldier AI. Each man has a personality (bravery, diligence, steadiness), needs (fear, fatigue)
+// and picks what to do with utility scoring a few times a second. Actions then drive movement,
+// posture and animation state. Small behaviours (glancing around, flinching, ducking at a whistle,
+// chatting, smoking) are what make them feel alive.
+import { CELL, GW, GH, WORLD_W, WORLD_H, NO_MANS_LAND } from './config.js';
+import { clamp, rand, pick, angDiff, turnToward, damp } from './util.js';
+
+const SURNAMES = ['Baker', 'Hughes', 'Miller', 'Novak', 'Dubois', 'Walsh', 'Carter', 'Fischer', 'Reid', 'Kowalski', 'Hart', 'Bell',
+  'Moreau', 'Price', 'Doyle', 'Shaw', 'Ward', 'Lang', 'Ellis', 'Kerr', 'Brooks', 'Hale', 'Quinn', 'Rossi', 'Grant', 'Mason',
+  'Pike', 'Lowe', 'Webb', 'Finch', 'Adler', 'Byrne', 'Nolan', 'Voss', 'Marsh', 'Cole'];
+const FIRST = ['Tom', 'Harry', 'Jack', 'Bill', 'Arthur', 'Fred', 'Ned', 'Sam', 'Alf', 'George', 'Walt', 'Eddie', 'Joe', 'Frank', 'Stan', 'Len', 'Percy', 'Mick'];
+
+export const BARK = {
+  orderDig: ['Right lads, get digging!', 'Follow the chalk lines!', 'Shovels out, boys!', 'Put your backs into it!'],
+  dig: ["Ground's like rock.", 'Another one…', 'My hands are raw.', 'Deeper, they said…', 'Heave!'],
+  incoming: ['Incoming!', 'Get down!', 'Shell!', 'Down, down!'],
+  ncoCover: ['Take cover!', 'Into the dugouts!', 'Heads down, lads!'],
+  scared: ['Make it stop…', 'Oh God…', 'Too close!'],
+  hit: ['Argh!', "I'm hit!"],
+  wounded: ['Medic!', 'Help me!', 'Stretcher bearer!', 'My leg…'],
+  help: ['Hold on, mate!', "I've got you.", 'Stay with me!'],
+  helped: ['Thanks, mate…', "I'll be alright."],
+  rest: ['Just a minute…', 'Smoke break.', 'Anyone got a light?', 'My back…'],
+  chat: ['Heard from home?', 'Bloody mud.', "Tea's cold again.", "When's relief?", 'Ha! Good one.', 'Chin up.', 'Got a match?', 'Wish I was home.'],
+  panic: ["I can't stay here!", "I'm getting out!", "We're done for!"],
+  steady: ['Steady, lads!', 'Hold together!', 'Keep calm!'],
+  allClear: ['All clear! Back to work.', 'Up you get, lads.', 'Check on each other!'],
+  newNco: ["I'm in charge now! On me!", 'Right — follow me, lads!'],
+  manDown: ['Man down!', 'No!', 'They got him!'],
+  stopPanic: ['Get back here!', 'Hold your ground!'],
+};
+
+const SPEED = { stroll: 1.2, walk: 2.0, run: 3.9, crawl: 0.6 }; // cells per second
+let nextId = 1;
+
+export class Soldier {
+  constructor(x, y, squad, isNCO) {
+    this.id = nextId++;
+    this.x = x; this.y = y; this.vx = 0; this.vy = 0; this.kx = 0; this.ky = 0;
+    this.angle = -Math.PI / 2 + rand(-0.4, 0.4);
+    this.faceGoal = this.angle;
+    this.headAng = this.angle;
+    this.glanceOff = 0; this.glanceT = rand(0.5, 2);
+    this.squad = squad; this.isNCO = isNCO;
+    this.name = pick(FIRST) + ' ' + pick(SURNAMES);
+    this.bravery = rand(0.3, 1);
+    this.diligence = rand(0.5, 1);
+    this.steadiness = rand(0.35, 1);
+    if (isNCO) { this.bravery = Math.max(this.bravery, 0.8); this.steadiness = Math.max(this.steadiness, 0.8); }
+    this.smoker = Math.random() < 0.45;
+    this.health = 1; this.fatigue = rand(0, 0.15); this.fear = 0;
+    this.alive = true; this.downed = false; this.bleed = 0;
+    this.action = 'idle'; this.sub = null; this.thinkT = rand(0.1, 0.8);
+    this.path = null; this.pathI = 0; this.goal = -1; this.moveMode = 'walk';
+    this.stance = 0; this.stanceGoal = 0; this.walkPhase = rand(0, 4); this.moveAmt = 0;
+    this.posture = 'stand'; this.digging = false; this.digT = rand(0, 1); this.digCell = -1;
+    this.flinch = 0; this.duckT = 0; this.pendingDuck = 0; this.duckDur = 1;
+    this.lookAt = null; this.lookT = 0;
+    this.bark = null; this.barkT = 0; this.barkCD = rand(1, 5);
+    this.fallT = 1; this.fallSpin = 0; this.seed = Math.random();
+    this.helping = null; this.helper = null; this.bandageT = 0; this.limpT = 0;
+    this.inDugout = -1; this.cell = 0; this.smoking = false; this.crawled = false;
+  }
+
+  get rank() { return this.isNCO ? 'Sgt.' : 'Pte.'; }
+
+  traitsText() {
+    const t = [];
+    if (this.bravery > 0.8) t.push('Brave'); else if (this.bravery < 0.45) t.push('Nervous');
+    if (this.diligence > 0.88) t.push('Hard worker'); else if (this.diligence < 0.6) t.push('Idler');
+    if (this.steadiness > 0.85) t.push('Steady'); else if (this.steadiness < 0.5) t.push('Jumpy');
+    if (this.smoker) t.push('Smoker');
+    return t.join(', ') || 'Ordinary';
+  }
+
+  activityText() {
+    if (!this.alive) return 'Killed';
+    if (this.downed) return this.helper ? 'Wounded — being patched up' : 'Wounded';
+    switch (this.action) {
+      case 'dig': return this.digging ? 'Digging' : 'Heading to dig';
+      case 'rest': return this.smoking ? 'Resting, smoking' : 'Resting';
+      case 'cover': return this.inDugout >= 0 ? 'Sheltering in dugout' : 'Taking cover';
+      case 'help': return this.bandageT > 0 ? 'Bandaging a mate' : 'Running to a wounded mate';
+      case 'panic': return 'Panicking!';
+      case 'idle': {
+        const k = this.sub && this.sub.kind;
+        return { chat: 'Chatting', smoke: 'Having a smoke', check: 'Checking his rifle', wander: 'Moving about', gather: 'Rejoining section' }[k] || 'Looking around';
+      }
+    }
+    return this.action;
+  }
+
+  say(g, list, force) {
+    if (!force && (this.barkCD > 0 || !g.allowBark())) return false;
+    this.bark = Array.isArray(list) ? pick(list) : list;
+    this.barkT = 2.6;
+    this.barkCD = rand(4, 9);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- main update
+  update(dt, g) {
+    const w = g.world;
+    this.barkT -= dt;
+    this.barkCD -= dt;
+    this.flinch = damp(this.flinch, 0, 3.5, dt);
+
+    if (!this.alive) {
+      this.fallT = Math.min(1, this.fallT + dt / 0.7);
+      this.x = clamp(this.x + this.kx * dt, 2, WORLD_W - 2);
+      this.y = clamp(this.y + this.ky * dt, 2, WORLD_H - 2);
+      this.kx = damp(this.kx, 0, 5, dt);
+      this.ky = damp(this.ky, 0, 5, dt);
+      return;
+    }
+
+    this.cell = w.cellOf(this.x, this.y);
+    const sh = w.shelterAt(this.cell);
+    this.inDugout = sh ? sh.id : -1;
+    const cov = w.cover(this.cell);
+
+    // Fear wears off: faster for steady men, near the sergeant, under cover, and when the guns stop.
+    let calm = 0.035 * this.steadiness;
+    if (g.ncoNear(this)) calm *= 1.8;
+    if (cov > 0.6) calm *= 1.5;
+    if (this.inDugout >= 0) calm *= 2.2;
+    if (g.barrage.active) calm *= 0.35;
+    this.fear = Math.max(0, this.fear - calm * dt);
+    if (this.limpT > 0) this.limpT -= dt;
+
+    if (this.downed) { this.updateDowned(dt, g); return; }
+
+    if (this.pendingDuck > 0) {
+      this.pendingDuck -= dt;
+      if (this.pendingDuck <= 0) {
+        this.duckT = this.duckDur;
+        if (Math.random() < 0.35) this.say(g, BARK.incoming);
+      }
+    }
+
+    this.thinkT -= dt;
+    if (this.thinkT <= 0) { this.think(g); this.thinkT = rand(0.35, 0.75); }
+
+    this.posture = 'stand'; this.stanceGoal = 0; this.digging = false; this.smoking = false;
+    switch (this.action) {
+      case 'dig': this.doDig(dt, g); break;
+      case 'rest': this.doRest(dt, g); break;
+      case 'cover': this.doCover(dt, g); break;
+      case 'help': this.doHelp(dt, g); break;
+      case 'panic': this.doPanic(dt, g); break;
+      default: this.doIdle(dt, g); break;
+    }
+
+    let sg = this.stanceGoal;
+    if (this.path && this.moveMode === 'run' && this.fear > 0.35) sg = Math.max(sg, 0.85);
+    if (this.duckT > 0) { this.duckT -= dt; sg = 2; }
+    this.stance = damp(this.stance, sg, 6, dt);
+
+    this.updateMove(dt, g);
+    this.updateLook(dt);
+    if (this.moveAmt > 0.6) this.fatigue = Math.min(1, this.fatigue + dt * 0.002);
+  }
+
+  // ---------------------------------------------------------------- decision making
+  think(g) {
+    const w = g.world;
+    const o = {};
+    o.dig = w.work.size
+      ? 0.55 * this.diligence * (1 - 0.8 * this.fatigue) * (1 - 1.25 * this.fear) * (this.isNCO ? 0.45 : 1) + (this.squad.order === 'dig' ? 0.12 : 0)
+      : -1;
+    o.rest = this.fatigue > 0.4 ? (this.fatigue - 0.32) * 1.4 : 0;
+    o.idle = 0.2;
+    o.cover = this.fear > 0.18 ? this.fear * 1.35 + (this.squad.order === 'cover' ? 0.25 : 0) + (g.barrage.active ? 0.15 : 0) : 0;
+    const wnd = this.findWounded(g);
+    o.help = wnd ? 0.85 * this.bravery * (1 - 0.55 * this.fear) : -1;
+    o.panic = this.fear > 0.8 ? (this.fear - 0.78) * 6 * (1 - this.bravery) : 0;
+    if (o[this.action] !== undefined) o[this.action] += 0.12; // stick with the current job a little
+
+    let best = 'idle', bs = -1;
+    for (const k in o) if (o[k] > bs) { bs = o[k]; best = k; }
+    if (best !== this.action) this.setAction(best, g, wnd);
+  }
+
+  setAction(a, g, wnd) {
+    this.leaveAction(g);
+    this.action = a; this.sub = null; this.path = null; this.goal = -1;
+    if (a === 'help') { this.helping = wnd; wnd.helper = this; this.bandageT = 0; this.say(g, BARK.help); }
+    else if (a === 'cover') { if (this.fear > 0.45 && !this.isNCO) this.say(g, BARK.incoming); }
+    else if (a === 'panic') this.say(g, BARK.panic, true);
+  }
+
+  leaveAction(g) {
+    this.release(g);
+    if (this.helping) {
+      if (this.helping.helper === this) this.helping.helper = null;
+      this.helping = null;
+    }
+    this.bandageT = 0;
+  }
+
+  release(g) {
+    if (this.digCell >= 0 && g.world.claim[this.digCell] === this.id) g.world.claim[this.digCell] = -1;
+    this.digCell = -1;
+  }
+
+  // ---------------------------------------------------------------- movement helpers
+  goTo(g, i, mode) {
+    if (mode) this.moveMode = mode;
+    if (i === this.goal && (this.path || this.near(g, i, 0.6))) return;
+    this.goal = i;
+    const start = g.world.cellOf(this.x, this.y);
+    this.path = g.findPath(start, i, this.fear > 0.35);
+    this.pathI = 0;
+  }
+
+  near(g, i, r) {
+    const [x, y] = g.world.center(i);
+    return Math.hypot(x - this.x, y - this.y) < r * CELL;
+  }
+
+  // Best cell within radius by score(i) minus distance and crowding.
+  findSpot(g, radius, score) {
+    const w = g.world;
+    const cx = this.cell % GW, cy = (this.cell / GW) | 0;
+    let best = -1, bs = -1e9;
+    for (let y = Math.max(0, cy - radius); y <= Math.min(GH - 1, cy + radius); y++) {
+      for (let x = Math.max(0, cx - radius); x <= Math.min(GW - 1, cx + radius); x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        if (d > radius) continue;
+        const i = y * GW + x;
+        const s = score(i) - d * 0.25 - g.crowd(i, this) * 2;
+        if (s > bs) { bs = s; best = i; }
+      }
+    }
+    void w;
+    this.lastSpotScore = bs;
+    return best;
+  }
+
+  // ---------------------------------------------------------------- actions
+  doDig(dt, g) {
+    const w = g.world;
+    if (this.digCell < 0 || !w.isWork(this.digCell) || w.claim[this.digCell] !== this.id) {
+      this.release(g);
+      const c = this.pickWork(g);
+      if (c < 0) { this.action = 'idle'; this.sub = null; this.thinkT = 0; return; }
+      w.claim[c] = this.id;
+      this.digCell = c;
+      this.goal = -1;
+    }
+    if (!this.near(g, this.digCell, 0.6)) { this.goTo(g, this.digCell, this.fear > 0.3 ? 'run' : 'walk'); return; }
+    this.path = null;
+
+    const sp = w.spoilCell(this.digCell);
+    if (sp >= 0) {
+      const [sx, sy] = w.center(sp);
+      this.faceGoal = Math.atan2(sy - this.y, sx - this.x);
+    } else this.faceGoal = -Math.PI / 2;
+
+    if (this.duckT > 0) return;
+    this.digging = true;
+    this.posture = 'dig';
+    this.stanceGoal = w.depth[this.digCell] > 0.4 ? 0.25 : 0;
+    const rate = (0.8 + 0.35 * this.diligence) * (1 - 0.4 * this.fatigue) * (this.limpT > 0 ? 0.6 : 1);
+    const prev = this.digT;
+    const t = prev + dt * rate;
+    if (prev < 0.62 && t >= 0.62) {
+      const got = w.dig(this.digCell, 0.13 * (0.85 + 0.3 * this.diligence));
+      const a = this.angle;
+      const bx = this.x + Math.cos(a) * 8, by = this.y + Math.sin(a) * 8;
+      let tx, ty;
+      if (sp >= 0) { [tx, ty] = w.center(sp); tx += rand(-3, 3); ty += rand(-3, 3); }
+      else { tx = bx + Math.cos(a) * 10; ty = by + Math.sin(a) * 10; }
+      g.fx.dirtThrow(bx, by, tx, ty, got > 0.05 ? 6 : 3);
+      this.fatigue = Math.min(1, this.fatigue + 0.011 * (1.25 - 0.4 * this.steadiness));
+      g.sfxDig(this);
+      if (Math.random() < 0.025) this.say(g, BARK.dig);
+    }
+    this.digT = t % 1;
+  }
+
+  pickWork(g) {
+    const w = g.world;
+    const cx = this.x / CELL, cy = this.y / CELL;
+    let best = -1, bs = 1e9;
+    for (const i of w.work) {
+      const cl = w.claim[i];
+      if (cl >= 0 && cl !== this.id) continue;
+      const x = i % GW, y = (i / GW) | 0;
+      let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      // Extend existing diggings rather than starting fresh holes everywhere.
+      const dugNb = (x > 0 && w.depth[i - 1] > 0.15) || (x < GW - 1 && w.depth[i + 1] > 0.15) ||
+        (y > 0 && w.depth[i - GW] > 0.15) || (y < GH - 1 && w.depth[i + GW] > 0.15) || w.depth[i] > 0.15;
+      if (!dugNb) s += 3;
+      // Spread out along the line.
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+        const c = w.claim[yy * GW + xx];
+        if (c >= 0 && c !== this.id) s += 2.5;
+      }
+      s += g.dangerAtCell(i) * 20;
+      if (s < bs) { bs = s; best = i; }
+    }
+    return best;
+  }
+
+  doRest(dt, g) {
+    const w = g.world;
+    if (!this.sub) {
+      let spot = this.cell;
+      if (w.cover(spot) < 0.3) {
+        const c = this.findSpot(g, 6, (i) => w.cover(i) * 2 - (w.isWork(i) ? 3 : 0));
+        if (c >= 0) spot = c;
+      }
+      this.sub = { spot };
+      if (Math.random() < 0.4) this.say(g, BARK.rest);
+    }
+    if (!this.near(g, this.sub.spot, 0.7)) { this.goTo(g, this.sub.spot, 'stroll'); return; }
+    this.path = null;
+    this.posture = 'sit';
+    this.stanceGoal = 0.3;
+    this.smoking = this.smoker;
+    this.fatigue = Math.max(0, this.fatigue - dt * 0.045);
+    if (this.smoking) this.smokeFx(dt, g);
+  }
+
+  doIdle(dt, g) {
+    if (!this.sub || (this.sub.t -= dt) <= 0) this.chooseIdle(g);
+    const s = this.sub;
+    switch (s.kind) {
+      case 'wander':
+      case 'gather':
+        if (s.spot >= 0 && !this.near(g, s.spot, 0.7)) this.goTo(g, s.spot, 'stroll');
+        else { this.path = null; s.kind = 'look'; s.t = rand(2, 5); }
+        break;
+      case 'chat': {
+        const p = s.who;
+        if (!p.alive || p.downed || p.action === 'cover' || p.action === 'dig') { s.t = 0; break; }
+        const d = Math.hypot(p.x - this.x, p.y - this.y);
+        if (d > CELL * 1.7) this.goTo(g, g.world.cellOf(p.x, p.y), 'stroll');
+        else {
+          this.path = null;
+          this.faceGoal = Math.atan2(p.y - this.y, p.x - this.x);
+          this.lookAt = p; this.lookT = 0.5;
+          if (!p.path) p.faceGoal = Math.atan2(this.y - p.y, this.x - p.x);
+          p.lookAt = this; p.lookT = 0.5;
+          if (Math.random() < dt * 0.22) this.say(g, BARK.chat);
+        }
+        break;
+      }
+      case 'smoke': this.smoking = true; this.smokeFx(dt, g); break;
+      case 'check': this.posture = 'check'; break;
+      default: break;
+    }
+  }
+
+  chooseIdle(g) {
+    const w = g.world;
+    const nmlY = GH * NO_MANS_LAND;
+    const opts = [['look', 3], ['wander', 2.2], ['check', 0.8]];
+    if (this.smoker) opts.push(['smoke', 1.8]);
+    const mate = this.findChatMate(g);
+    if (mate) opts.push(['chat', 2.5]);
+    const nco = this.squad.nco;
+    if (nco && nco !== this && nco.alive && !nco.downed && Math.hypot(nco.x - this.x, nco.y - this.y) > CELL * 14) opts.push(['gather', 6]);
+    let tot = 0;
+    for (const o of opts) tot += o[1];
+    let r = Math.random() * tot, kind = 'look';
+    for (const o of opts) { r -= o[1]; if (r <= 0) { kind = o[0]; break; } }
+
+    this.sub = { kind, t: rand(3, 7), spot: -1 };
+    if (kind === 'wander') {
+      this.sub.spot = this.findSpot(g, 8, (i) => w.cover(i) * 1.5 + Math.random() - (w.isWork(i) ? 2 : 0) - ((i / GW | 0) < nmlY ? 20 : 0));
+      this.sub.t = 12;
+    } else if (kind === 'gather') {
+      this.sub.spot = w.cellOf(nco.x + rand(-20, 20), nco.y + rand(-14, 14));
+      this.sub.t = 15;
+    } else if (kind === 'chat') {
+      this.sub.who = mate;
+      this.sub.t = rand(6, 12);
+      if (mate.action === 'idle') mate.sub = { kind: 'chat', who: this, t: this.sub.t, spot: -1 };
+    } else if (kind === 'check') this.sub.t = rand(2.5, 4);
+  }
+
+  findChatMate(g) {
+    const c = [];
+    for (const s of g.soldiers) {
+      if (s === this || !s.alive || s.downed) continue;
+      if (s.action !== 'idle' && s.action !== 'rest') continue;
+      if (Math.hypot(s.x - this.x, s.y - this.y) < CELL * 10) c.push(s);
+    }
+    return c.length ? pick(c) : null;
+  }
+
+  smokeFx(dt, g) {
+    const c = (g.time + this.seed * 7) % 5;
+    if (c > 1.3 && c < 2.6 && Math.random() < dt * 3) {
+      g.fx.puff(this.x + Math.cos(this.headAng) * 2.5, this.y + Math.sin(this.headAng) * 2.5);
+    }
+  }
+
+  doCover(dt, g) {
+    const w = g.world;
+    if (!this.sub) this.sub = { spot: this.findCover(g), re: rand(3, 5) };
+    this.sub.re -= dt;
+    if (this.sub.re <= 0) {
+      this.sub.re = rand(3, 5);
+      // Re-think if our spot is getting hammered.
+      if (this.sub.spot >= 0 && g.dangerAtCell(this.sub.spot) > 0.6 && this.inDugout < 0) this.sub.spot = this.findCover(g);
+    }
+    const spot = this.sub.spot;
+    if (spot >= 0 && !this.near(g, spot, 0.6)) {
+      this.goTo(g, spot, 'run');
+      this.posture = 'ready';
+      return;
+    }
+    this.path = null;
+    const cov = w.cover(this.cell);
+    this.posture = 'ready';
+    if (this.inDugout >= 0) { this.stanceGoal = 0.9; this.posture = 'sit'; }
+    else if (cov > 0.75) this.stanceGoal = 0.95;
+    else if (cov > 0.35) this.stanceGoal = 1.1;
+    else this.stanceGoal = 2;
+    if (this.inDugout < 0) this.faceGoal = -Math.PI / 2 + (this.seed - 0.5) * 0.8;
+  }
+
+  findCover(g) {
+    const w = g.world;
+    let best = -1, bs = -1e9;
+    for (const d of w.dugouts) {
+      if (!d.complete) continue;
+      const load = g.dugoutLoad(d, this);
+      if (load >= d.cells.length) continue;
+      const [cx, cy] = w.center(d.cells[(d.cells.length / 2) | 0]);
+      const dist = Math.hypot(cx - this.x, cy - this.y) / CELL;
+      if (dist > 35) continue;
+      let cell = -1, cc = 1e9;
+      for (const c of d.cells) { const k = g.crowd(c, this); if (k < cc) { cc = k; cell = c; } }
+      const s = 7 - dist * 0.16;
+      if (s > bs) { bs = s; best = cell; }
+    }
+    const local = this.findSpot(g, 9, (i) => w.cover(i) * 5 - g.dangerAtCell(i) * 3 - (w.isWork(i) ? 0.3 : 0));
+    if (local >= 0 && this.lastSpotScore > bs) { bs = this.lastSpotScore; best = local; }
+    if (best >= 0 && best !== local) return best;
+    if (local >= 0 && w.cover(local) < 0.2) return -1; // nothing better: drop flat where you are
+    return best;
+  }
+
+  doHelp(dt, g) {
+    const p = this.helping;
+    if (!p || !p.alive || !p.downed || (p.helper && p.helper !== this)) {
+      this.leaveAction(g);
+      this.action = 'idle'; this.sub = null; this.thinkT = 0;
+      return;
+    }
+    const d = Math.hypot(p.x - this.x, p.y - this.y);
+    if (d > CELL * 1.3) {
+      this.goTo(g, g.world.cellOf(p.x, p.y), this.fear > 0.25 ? 'run' : 'walk');
+      this.bandageT = 0;
+      return;
+    }
+    this.path = null;
+    this.posture = 'bandage';
+    this.stanceGoal = 1;
+    this.faceGoal = Math.atan2(p.y - this.y, p.x - this.x);
+    this.lookAt = p; this.lookT = 0.3;
+    this.bandageT += dt;
+    if (this.bandageT > 4.5) {
+      p.downed = false;
+      p.health = Math.max(p.health, 0.45);
+      p.limpT = 45;
+      p.fear *= 0.6;
+      p.helper = null;
+      p.action = 'idle'; p.sub = null; p.thinkT = 0.6;
+      p.stance = 1.4; p.fallT = 1;
+      p.say(g, BARK.helped, true);
+      this.helping = null; this.bandageT = 0;
+      this.action = 'idle'; this.sub = null; this.thinkT = 0.3;
+    }
+  }
+
+  doPanic(dt, g) {
+    if (!this.sub) {
+      const tx = clamp(this.x + rand(-120, 120), 20, WORLD_W - 20);
+      this.sub = { spot: g.world.cellOf(tx, WORLD_H - 12) };
+    }
+    this.goTo(g, this.sub.spot, 'run');
+    const nco = this.squad.nco;
+    if (nco && nco !== this && nco.alive && !nco.downed && Math.hypot(nco.x - this.x, nco.y - this.y) < CELL * 10 && Math.random() < dt * 0.5) {
+      nco.say(g, BARK.stopPanic);
+      this.fear *= 0.7;
+    }
+  }
+
+  findWounded(g) {
+    let best = null, bd = CELL * 35;
+    for (const s of g.soldiers) {
+      if (s === this || !s.alive || !s.downed) continue;
+      if (s.helper && s.helper !== this) continue;
+      const d = Math.hypot(s.x - this.x, s.y - this.y);
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+
+  // ---------------------------------------------------------------- injury
+  updateDowned(dt, g) {
+    const helped = this.helper && this.helper.alive && this.helper.bandageT > 0;
+    this.health -= dt * (helped ? 0.0008 : 0.005);
+    this.bleed = Math.min(1, this.bleed + dt * (helped ? 0.002 : 0.015));
+    this.fallT = Math.min(1, this.fallT + dt / 0.7);
+    if (this.health <= 0) { this.die(g); return; }
+    this.fear = Math.max(this.fear, 0.5);
+    if (!this.helper && Math.random() < dt * 0.16) this.say(g, BARK.wounded);
+    if (!this.helper && !this.crawled && this.fallT >= 1) {
+      this.crawled = true;
+      if (g.world.cover(this.cell) < 0.35) {
+        const c = this.findSpot(g, 3, (i) => g.world.cover(i) * 4);
+        if (c >= 0 && g.world.cover(c) > 0.4) this.goTo(g, c, 'crawl');
+      }
+    }
+    if (this.helper) this.path = null;
+    this.stance = 2;
+    this.updateMove(dt, g);
+    this.updateLook(dt);
+  }
+
+  goDown(g) {
+    this.leaveAction(g);
+    this.downed = true;
+    this.action = 'downed';
+    this.path = null; this.goal = -1;
+    this.fallT = 0; this.fallSpin = rand(-1.2, 1.2);
+    this.crawled = false;
+    this.say(g, BARK.wounded, true);
+    g.onCasualty(this, false);
+  }
+
+  die(g) {
+    const wasDown = this.downed;
+    this.leaveAction(g);
+    this.alive = false; this.downed = false;
+    if (this.helper) { this.helper.helping = null; this.helper.thinkT = 0; this.helper = null; }
+    this.fallT = wasDown ? 1 : 0;
+    if (!wasDown) this.fallSpin = rand(-1.4, 1.4);
+    this.helmetOff = Math.random() < 0.4;
+    g.onCasualty(this, true);
+  }
+
+  hitByBlast(g, bx, by, dmg, fearAdd, knock) {
+    if (!this.alive) return;
+    this.fear = clamp(this.fear + fearAdd, 0, 1);
+    const d = Math.hypot(bx - this.x, by - this.y);
+    if (d < CELL * 16) {
+      this.flinch = Math.min(1, this.flinch + (1 - d / (CELL * 16)) * 1.3);
+      this.lookAt = { x: bx, y: by }; this.lookT = rand(1.5, 3);
+    }
+    if (dmg > 0) {
+      const dir = Math.atan2(this.y - by, this.x - bx);
+      this.kx += Math.cos(dir) * knock; this.ky += Math.sin(dir) * knock;
+      this.health -= dmg;
+      if (this.health <= 0) { this.die(g); return; }
+      if (this.health < 0.5 && !this.downed) { this.goDown(g); return; }
+      if (dmg > 0.05) this.say(g, BARK.hit, true);
+    } else if (fearAdd > 0.12 && !this.downed && this.inDugout < 0 && Math.random() < 0.5) {
+      this.duckT = Math.max(this.duckT, rand(0.8, 1.6));
+    }
+    if (this.inDugout < 0 && fearAdd > 0.15 && Math.random() < 0.25) this.say(g, this.fear > 0.7 ? BARK.scared : BARK.incoming);
+  }
+
+  // Hears a shell whistling in. Men close to where it lands throw themselves down.
+  heardIncoming(g, tx, ty) {
+    if (!this.alive || this.downed || this.inDugout >= 0) return;
+    const d = Math.hypot(tx - this.x, ty - this.y) / CELL;
+    if (d > 10) return;
+    if (Math.random() < 0.3 + 0.55 * (1 - d / 10) * (1.2 - this.steadiness * 0.4)) {
+      this.pendingDuck = rand(0.12, 0.45) * (1.4 - this.steadiness * 0.6);
+      this.duckDur = rand(1, 1.9);
+    }
+    if (d < 6) { this.lookAt = { x: tx, y: ty }; this.lookT = 1.2; }
+  }
+
+  // ---------------------------------------------------------------- locomotion
+  updateMove(dt, g) {
+    let dx = 0, dy = 0;
+    const sp = SPEED[this.moveMode] * CELL;
+    const stanceF = this.stance > 1.4 ? 0.32 : this.stance > 0.5 ? 0.72 : 1;
+    const fat = 1 - 0.35 * this.fatigue;
+    const limp = this.limpT > 0 ? 0.55 : 1;
+    const crawlF = this.downed ? 0.5 : 1;
+    if (this.path) {
+      let i = this.path[this.pathI];
+      let [tx, ty] = g.world.center(i);
+      let d = Math.hypot(tx - this.x, ty - this.y);
+      let last = this.pathI >= this.path.length - 1;
+      if (!last && d < CELL * 0.6) {
+        this.pathI++;
+        i = this.path[this.pathI];
+        [tx, ty] = g.world.center(i);
+        d = Math.hypot(tx - this.x, ty - this.y);
+        last = this.pathI >= this.path.length - 1;
+      }
+      if (last && d < CELL * 0.12) this.path = null;
+      else if (d > 0.001) {
+        let v = sp * stanceF * fat * limp * crawlF;
+        if (last) v *= clamp(d / (CELL * 0.9), 0.25, 1);
+        dx = ((tx - this.x) / d) * v;
+        dy = ((ty - this.y) / d) * v;
+      }
+    }
+    // Personal space. Men who are digging or sitting hold their ground.
+    const R = CELL * 0.85;
+    const mass = this.digging || this.posture === 'sit' || this.posture === 'bandage' || this.downed ? 0.15 : 1;
+    for (const o of g.soldiers) {
+      if (o === this || !o.alive) continue;
+      const ox = this.x - o.x, oy = this.y - o.y;
+      if (ox > R || ox < -R || oy > R || oy < -R) continue;
+      const d2 = ox * ox + oy * oy;
+      if (d2 > R * R) continue;
+      if (d2 < 1e-4) { dx += rand(-5, 5); dy += rand(-5, 5); continue; }
+      const d = Math.sqrt(d2);
+      const push = ((R - d) / R) * CELL * 3 * mass;
+      dx += (ox / d) * push; dy += (oy / d) * push;
+    }
+    const k = 1 - Math.exp(-dt * 7);
+    this.vx += (dx - this.vx) * k;
+    this.vy += (dy - this.vy) * k;
+    this.x = clamp(this.x + (this.vx + this.kx) * dt, 2, WORLD_W - 2);
+    this.y = clamp(this.y + (this.vy + this.ky) * dt, 2, WORLD_H - 2);
+    this.kx = damp(this.kx, 0, 6, dt);
+    this.ky = damp(this.ky, 0, 6, dt);
+    const spd = Math.hypot(this.vx, this.vy);
+    this.moveAmt = damp(this.moveAmt, clamp(spd / (CELL * 2), 0, 1.6), 10, dt);
+    if (spd > CELL * 0.4 && this.path) this.faceGoal = Math.atan2(this.vy, this.vx);
+    this.angle = turnToward(this.angle, this.faceGoal, dt * (this.moveMode === 'run' ? 10 : 6));
+    this.walkPhase += (dt * spd) / CELL * 1.6;
+  }
+
+  updateLook(dt) {
+    let goal;
+    if (this.lookAt && this.lookT > 0) {
+      this.lookT -= dt;
+      goal = Math.atan2(this.lookAt.y - this.y, this.lookAt.x - this.x);
+    } else {
+      this.lookAt = null;
+      this.glanceT -= dt;
+      if (this.glanceT <= 0) {
+        this.glanceT = rand(1, 3.5) * (this.fear > 0.4 ? 0.5 : 1);
+        this.glanceOff = this.digging ? rand(-0.3, 0.3) : rand(-1.3, 1.3);
+        if (Math.random() < 0.35) this.glanceOff = 0;
+      }
+      goal = this.angle + this.glanceOff;
+    }
+    const rel = clamp(angDiff(this.angle, goal), -1.6, 1.6);
+    this.headAng = turnToward(this.headAng, this.angle + rel, dt * (this.fear > 0.4 ? 11 : 5));
+  }
+}
