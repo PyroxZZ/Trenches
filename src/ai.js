@@ -60,7 +60,7 @@ export class AIPlayer {
     }
     if (g.turn >= 2 && posts('mortar').length < 1 + (g.turn > 4 ? 1 : 0)) {
       const cy = Math.round(GH * rand(0.35, 0.65));
-      const cx = fx - d * 14;
+      const cx = fx - d * Math.min(14, Math.round(GW * 0.1));
       if (cmd({ t: 'build', kind: 'mortar', cx, cy })) {
         cmd({ t: 'dig', pts: [{ x: (cx + d * 1) * CELL, y: cy * CELL }, { x: (cx + d * 6) * CELL, y: (cy + 3) * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
       }
@@ -78,7 +78,11 @@ export class AIPlayer {
     const gunCount = w.structs.filter((p) => p.team === team && p.type === 'gun').length;
     if ((g.turn >= 2 && gunCount < 1) || (g.turn >= 6 && gunCount < 2)) {
       const [bx] = g.bunkerPos(team);
-      cmd({ t: 'build', kind: 'gun', cx: Math.round(bx + (fx - bx) * 0.45) - d * gunCount * 3, cy: Math.round(GH * (gunCount ? 0.68 : 0.32)) });
+      const cx0 = Math.round(bx + (fx - bx) * 0.45) - d * gunCount * 3, cy0 = Math.round(GH * (gunCount ? 0.68 : 0.32));
+      // Try nearby spots until one is clear of other works.
+      for (const [ox, oy] of [[0, 0], [-d * 3, 0], [0, -4], [0, 4], [-d * 3, -4], [-d * 3, 4], [d * 2, 0]]) {
+        if (cmd({ t: 'build', kind: 'gun', cx: cx0 + ox, cy: cy0 + oy })) break;
+      }
     }
 
     // --- Where is the player? Men in no man's land are an attack coming in.

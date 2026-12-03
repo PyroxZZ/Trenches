@@ -1491,24 +1491,24 @@ export class Game {
     // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);
     const pts = [];
-    for (let y = 20, k = 0; y <= GH - 20; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
+    for (let y = Math.round(GH * 0.2), k = 0; y <= GH * 0.8; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
     this.issue({ t: 'dig', team: 0, pts, r: 1.05, depth: DEPTH.trench });
-    this.issue({ t: 'build', team: 0, kind: 'mg', cx: fx + 1, cy: 50 });
-    this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 14, cy: 62 });
+    this.issue({ t: 'build', team: 0, kind: 'mg', cx: fx + 1, cy: Math.round(GH * 0.45) });
+    this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 10, cy: Math.round(GH * 0.65) });
     if (mode === 'attack') {
       // A ready gun so the demo attack has its barrage.
-      const gun = this.world.placeStruct('gun', 0, fx - 18, 22, true);
+      const gun = this.world.placeStruct('gun', 0, fx - 12, Math.round(GH * 0.25), true);
       const crew = this.soldiers.filter((s) => s.team === 0).slice(7, 9);
       for (const m of crew) { m.post = gun; gun.crew.push(m); const [x, y] = this.world.center(this.postCell(gun, gun.crew.length - 1)); m.x = x; m.y = y; }
     }
-    this.issue({ t: 'dig', team: 0, pts: [{ x: (fx - 12) * CELL, y: 62 * CELL }, { x: (fx - 2) * CELL, y: 60 * CELL }], r: 0.9, depth: DEPTH.trench });
+    this.issue({ t: 'dig', team: 0, pts: [{ x: (fx - 8) * CELL, y: GH * 0.65 * CELL }, { x: (fx - 2) * CELL, y: GH * 0.62 * CELL }], r: 0.9, depth: DEPTH.trench });
     const mine = this.squads.filter((s) => s.team === 0);
     mine.forEach((sq, k) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'move', x: (fx - 2) * CELL, y: GH * (k ? 0.64 : 0.36) * CELL }));
-    this.cam.x = (fx - 10) * CELL; this.cam.y = 60 * CELL;
+    this.cam.x = (fx - 10) * CELL; this.cam.y = GH * 0.5 * CELL;
     this.clampCam();
     if (mode === 'attack') {
-      this.issue({ t: 'order', team: 0, squad: mine[0].id, kind: 'attack', x: this.frontX(1) * CELL, y: 50 * CELL });
-      this.issue({ t: 'barrage', team: 0, x: this.frontX(1) * CELL, y: 50 * CELL });
+      this.issue({ t: 'order', team: 0, squad: mine[0].id, kind: 'attack', x: this.frontX(1) * CELL, y: GH * 0.4 * CELL });
+      this.issue({ t: 'barrage', team: 0, x: this.frontX(1) * CELL, y: GH * 0.4 * CELL });
     }
   }
 }

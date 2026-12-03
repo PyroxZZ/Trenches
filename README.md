@@ -86,7 +86,7 @@ URL parameters for quick testing:
 - `?demo=attack` also orders 1st Section to attack behind a barrage.
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
-- `?map=large` uses the full-size 240×120 field (the default is a smaller 140×80 test map).
+- `?map=medium` (140×80) and `?map=large` (240×120) give bigger fields; the default is a small 100×60 test map.
 - `?seed=7` fixes the random seed so a battle replays the same way.
 - `?debug` prints a summary of both sides, structures, sections and the command log.
 - `?zoom=4` sets the camera zoom.

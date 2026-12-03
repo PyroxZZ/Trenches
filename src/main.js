@@ -12,11 +12,11 @@ if (q.has('ff')) { game.endTurn(); for (let i = 0; i < (parseFloat(q.get('ff')) 
 if (q.has('pentest')) {
   const C = 8, pts = [];
   for (let k = 0; k <= 30; k++) {
-    const x = 40 + k * 0.9, seg = Math.floor(k / 6);
-    pts.push({ x: x * C + Math.sin(k) * 2, y: (50 + (seg % 2 ? (k % 6) : 6 - (k % 6)) * 0.9) * C + Math.cos(k * 1.3) * 2, p: 0.5 });
+    const x = 20 + k * 0.9, seg = Math.floor(k / 6);
+    pts.push({ x: x * C + Math.sin(k) * 2, y: (25 + (seg % 2 ? (k % 6) : 6 - (k % 6)) * 0.9) * C + Math.cos(k * 1.3) * 2, p: 0.5 });
   }
   game.input.stroke = { id: 1, src: 'pen', tool: 'trench', pts: pts.slice(0, 26), tip: pts[30], t0: 0, sx0: 0, sy0: 0, maxD: 99 };
-  game.cam.x = 54 * C; game.cam.y = 53 * C; game.cam.zoom = 4; game.clampCam();
+  game.cam.x = 34 * C; game.cam.y = 28 * C; game.cam.zoom = 4; game.clampCam();
 }
 if (q.has('zoom')) { game.cam.zoom = parseFloat(q.get('zoom')) || 2; game.clampCam(); }
 // ?at=90,78 centres the camera on a grid cell.
