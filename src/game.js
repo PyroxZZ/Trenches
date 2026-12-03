@@ -4,7 +4,7 @@
 // Every player action is a command object passed to issue(). The AI opponent issues the same
 // commands, and the simulation only uses seeded randomness, so a server can later run the same
 // game for two human players.
-import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, fwd, fwdX } from './config.js';
+import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, GUN_RELOAD, POST_TYPES, fwd, fwdX } from './config.js';
 import { clamp, rand, pick, gauss, random, setSeed, angDiff, turnToward } from './util.js';
 import { World, K_STRUCT } from './world.js';
 import { TerrainRenderer } from './terrain.js';
@@ -24,7 +24,7 @@ const NAMES = [['1st Section', '2nd Section', '3rd Section', '4th Section', '5th
   ['Enemy 1st', 'Enemy 2nd', 'Enemy 3rd', 'Enemy 4th', 'Enemy 5th', 'Enemy 6th']];
 export const TEAM_COL = ['#a9c8e6', '#e8907c'];
 const ORDER_TOOLS = new Set(['order', 'fire', 'barrage']);
-export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', mortar: 'mortar' };
+export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', mortar: 'mortar', gun: 'gun' };
 
 export class Game {
   constructor(canvas, opts = {}) {
@@ -50,7 +50,6 @@ export class Game {
     this.ai = [null, new AIPlayer(1)];
     if (opts.aiBoth) this.ai[0] = new AIPlayer(0);
     this.log = [];
-    this.charges = [1, 1];          // artillery barrages available
     this.barrages = [];             // barrages ordered for this turn
     this.shells = [];
     this.capture = [0, 0];          // seconds the enemy has held each side's HQ
@@ -225,15 +224,21 @@ export class Game {
         return n > 0;
       }
       case 'barrage': {
-        if (this.charges[c.team] <= 0) return false;
-        if (this.barrages.some((b) => b.team === c.team)) return false;
-        this.charges[c.team]--;
-        this.barrages.push({ team: c.team, x: c.x, y: c.y, n: 16, next: 2 + rand(0, 1.5) });
+        // Every gun that is crewed and loaded joins in. Each then needs GUN_RELOAD turns.
+        const guns = this.gunsReady(c.team);
+        if (!guns.length || this.barrages.some((b) => b.team === c.team)) return false;
+        guns.forEach((p, k) => {
+          p.readyTurn = this.turn + GUN_RELOAD;
+          this.barrages.push({ team: c.team, gun: p, x: c.x, y: c.y, n: 9, next: 2 + k * 0.4 + rand(0, 1) });
+        });
         return true;
       }
     }
     return false;
   }
+
+  guns(team) { return this.world.structs.filter((p) => p.type === 'gun' && p.team === team && p.complete); }
+  gunsReady(team) { return this.guns(team).filter((p) => p.crew.length > 0 && (p.readyTurn || 0) <= this.turn); }
 
   // Where each man of a section should go. Holding or moving: the best covered cells round the
   // point, spaced out. Attacking: a line abreast across the objective.
@@ -306,7 +311,6 @@ export class Game {
       if (!men.length || men.every((m) => (sq.order.kind === 'attack' ? m.arrived : m.slotReached))) sq.order = null;
     }
     for (const team of [0, 1]) {
-      if (this.turn % 3 === 0) this.charges[team] = Math.min(2, this.charges[team] + 1);
       if ((this.turn - 1) % REINFORCE_EVERY === 0) this.reinforce(team);
     }
     for (const team of [0, 1]) {
@@ -562,7 +566,7 @@ export class Game {
   assignCrews() {
     const w = this.world;
     for (const p of w.structs) {
-      if (p.type !== 'mg' && p.type !== 'mortar') continue;
+      if (!POST_TYPES.has(p.type)) continue;
       p.crew = p.crew.filter((m) => m.alive && !m.downed && m.post === p);
       if (!p.complete || p.crew.length >= 2) continue;
       const [cx, cy] = this.postCenter(p);
@@ -585,13 +589,13 @@ export class Game {
 
   updatePosts(dt) {
     for (const p of this.world.structs) {
-      if (!p.complete || (p.type !== 'mg' && p.type !== 'mortar')) continue;
+      if (!p.complete || !POST_TYPES.has(p.type)) continue;
       const g0 = p.crew[0];
       const ready = g0 && g0.alive && !g0.downed && g0.action === 'crew' && g0.near(this, this.postCell(p, 0), 0.9) && g0.duckT <= 0;
       p.manned = !!ready;
       if (!ready) { p.burst = 0; continue; }
       if (p.type === 'mg') this.updateMG(p, dt);
-      else this.updateMortar(p, dt);
+      else if (p.type === 'mortar') this.updateMortar(p, dt);
     }
   }
 
@@ -683,21 +687,38 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- artillery and mortar shells
+  // Each gun in a barrage works through its rounds, as long as its crew is on it.
   updateBarrages(dt) {
     for (const b of this.barrages) {
+      const p = b.gun;
+      if (p) p.recoil = Math.max(0, (p.recoil || 0) - dt * 2.5);
       if (b.n <= 0) continue;
+      if (p && (!p.complete || !p.manned || !this.world.structs.includes(p))) continue;
       b.next -= dt;
       if (b.next > 0) continue;
-      b.next = rand(0.35, 1.0);
+      b.next = rand(2.2, 3.2);
       b.n--;
-      this.launchShell(b.team, b.x + gauss() * CELL * 6, b.y + gauss() * CELL * 6, 'arty');
+      const tx = b.x + gauss() * CELL * 6, ty = b.y + gauss() * CELL * 6;
+      if (p) {
+        const [cx, cy] = this.postCenter(p);
+        p.aim = Math.atan2(ty - cy, tx - cx);
+        p.recoil = 1;
+        const mx = cx + Math.cos(p.aim) * 12, my = cy + Math.sin(p.aim) * 12;
+        this.fx.add({ t: 'flash', x: mx, y: my, r: CELL * 2.2, life: 0.12, max: 0.12 });
+        this.fx.dust(mx, my, 6, '#9a958a');
+        const { vol, pan } = this.audioPos(cx, cy);
+        this.audio.boom(vol * 0.55, pan);
+        for (const m of p.crew) m.flinch = 0.5;
+      }
+      this.launchShell(b.team, tx, ty, 'arty', p);
     }
   }
 
-  launchShell(team, x, y, kind) {
+  launchShell(team, x, y, kind, from) {
     x = clamp(x, CELL * 2, WORLD_W - CELL * 2);
     y = clamp(y, CELL * 2, WORLD_H - CELL * 2);
-    const flight = kind === 'mortar' ? rand(2.4, 2.9) : rand(1.3, 1.9);
+    let flight = kind === 'mortar' ? rand(2.4, 2.9) : rand(1.3, 1.9);
+    if (from) { const [cx, cy] = this.postCenter(from); flight = 1.4 + Math.hypot(x - cx, y - cy) / WORLD_W * 3; }
     this.shells.push({ x, y, t: 0, flight, warned: false, team, kind });
     const { vol, pan } = this.audioPos(x, y);
     this.audio.whistle(Math.min(flight, 1.8), vol * (kind === 'mortar' ? 0.6 : 1), pan);
@@ -909,8 +930,11 @@ export class Game {
       return;
     }
     if (this.tool === 'barrage' && this.phase === 'plan') {
-      if (this.issue({ t: 'barrage', team, x: wx, y: wy })) this.ui.toast('Artillery barrage ordered');
-      else this.ui.toast(this.charges[team] <= 0 ? 'No barrage available yet' : 'One barrage per turn');
+      const n = this.gunsReady(team).length;
+      if (this.issue({ t: 'barrage', team, x: wx, y: wy })) this.ui.toast(`Barrage ordered: ${n} gun${n > 1 ? 's' : ''} will fire at dawn`);
+      else if (!this.guns(team).length) this.ui.toast('Build an artillery gun first');
+      else if (!n) this.ui.toast(this.guns(team).some((p) => !p.crew.length) ? 'Your guns have no crew yet' : 'Guns are reloading');
+      else this.ui.toast('One barrage per night');
       return;
     }
     let best = null, bd = CELL * 1.8;
@@ -1127,7 +1151,23 @@ export class Game {
     ctx.translate(cx, cy);
     ctx.rotate(p.aim);
     ctx.lineCap = 'round';
-    if (p.type === 'mg') {
+    if (p.type === 'gun') {
+      // Field gun: split trail behind, two wheels, a shield, and a long barrel that recoils.
+      const rc = (p.recoil || 0) * 2.2;
+      ctx.strokeStyle = '#3a3b33'; ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.moveTo(-1, -1); ctx.lineTo(-9, -3.2); ctx.moveTo(-1, 1); ctx.lineTo(-9, 3.2); ctx.stroke();
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(-1.2, -5.6, 3.2, 12);
+      for (const sy of [-4.6, 4.6]) {
+        ctx.fillStyle = '#2b241a'; ctx.fillRect(-1.6, sy - 1, 3.6, 2);
+        ctx.fillStyle = '#5a4a32'; ctx.fillRect(-1.2, sy - 0.6, 2.8, 1.2);
+      }
+      ctx.fillStyle = '#4f5246'; ctx.fillRect(1.2, -4, 1.1, 8); // shield
+      ctx.fillStyle = 'rgba(255,255,240,0.12)'; ctx.fillRect(1.2, -4, 0.4, 8);
+      ctx.fillStyle = '#3d3f37'; ctx.fillRect(-2.5 - rc, -1.3, 5, 2.6); // breech
+      ctx.fillStyle = '#474a40'; ctx.fillRect(2.3 - rc, -0.75, 10, 1.5); // barrel
+      ctx.fillStyle = '#16140f'; ctx.beginPath(); ctx.arc(12.3 - rc, 0, 0.6, 0, 6.2832); ctx.fill();
+      for (let k = 0; k < 3; k++) { ctx.fillStyle = '#8a7a50'; ctx.fillRect(-6 + k * 1.3, 5.6, 0.9, 2.6); } // shells by the trail
+    } else if (p.type === 'mg') {
       // Tripod, receiver, water jacket and barrel; jumps a little while firing.
       const j = p.burst > 0 ? (Math.random() - 0.5) * 0.5 : 0;
       ctx.translate(j, j);
@@ -1186,15 +1226,16 @@ export class Game {
     ctx.strokeStyle = d.team === this.team ? 'rgba(240,230,200,0.55)' : 'rgba(240,160,140,0.4)';
     ctx.lineWidth = 0.7;
     ctx.setLineDash([2.5, 2]);
-    if (d.type === 'mg' || d.type === 'mortar') {
-      ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, 8.5, 0, 6.2832); ctx.stroke();
+    if (POST_TYPES.has(d.type)) {
+      const R = d.type === 'gun' ? 12.5 : 8.5;
+      ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, R, 0, 6.2832); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(240,230,200,0.7)';
       ctx.font = '700 4px -apple-system, system-ui, sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(d.type === 'mg' ? 'MG' : 'MORTAR', x + W / 2, y + H / 2);
+      ctx.fillText({ mg: 'MG', mortar: 'MORTAR', gun: 'GUN' }[d.type], x + W / 2, y + H / 2);
       ctx.strokeStyle = 'rgba(214,190,130,0.9)'; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, 8.5, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, R, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
       ctx.restore();
       return;
     }
@@ -1352,11 +1393,12 @@ export class Game {
         ctx.fillRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
         ctx.strokeRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
       } else {
-        ctx.beginPath(); ctx.arc((x0 + 1) * CELL, (y0 + 1) * CELL, 8.5, 0, 6.2832); ctx.fill(); ctx.stroke();
+        const gx = (x0 + sw / 2) * CELL, gy = (y0 + sh / 2) * CELL;
+        ctx.beginPath(); ctx.arc(gx, gy, kind === 'gun' ? 12.5 : 8.5, 0, 6.2832); ctx.fill(); ctx.stroke();
         if (kind === 'mortar' || kind === 'mg') {
           ctx.setLineDash([1, 4]);
           ctx.strokeStyle = 'rgba(255,250,235,0.25)';
-          ctx.beginPath(); ctx.arc((x0 + 1) * CELL, (y0 + 1) * CELL, RANGE[kind] * CELL, kind === 'mg' ? -1.25 : 0, kind === 'mg' ? 1.25 : 6.2832); ctx.stroke();
+          ctx.beginPath(); ctx.arc(gx, gy, RANGE[kind] * CELL, kind === 'mg' ? -1.25 : 0, kind === 'mg' ? 1.25 : 6.2832); ctx.stroke();
         }
       }
     } else if (this.hover && !st && digTool) {
@@ -1418,6 +1460,12 @@ export class Game {
     this.issue({ t: 'dig', team: 0, pts, r: 1.05, depth: DEPTH.trench });
     this.issue({ t: 'build', team: 0, kind: 'mg', cx: fx + 1, cy: 50 });
     this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 14, cy: 62 });
+    if (mode === 'attack') {
+      // A ready gun so the demo attack has its barrage.
+      const gun = this.world.placeStruct('gun', 0, fx - 30, 40, true);
+      const crew = this.soldiers.filter((s) => s.team === 0).slice(7, 9);
+      for (const m of crew) { m.post = gun; gun.crew.push(m); const [x, y] = this.world.center(this.postCell(gun, gun.crew.length - 1)); m.x = x; m.y = y; }
+    }
     this.issue({ t: 'dig', team: 0, pts: [{ x: (fx - 12) * CELL, y: 62 * CELL }, { x: (fx - 2) * CELL, y: 60 * CELL }], r: 0.9, depth: DEPTH.trench });
     const mine = this.squads.filter((s) => s.team === 0);
     mine.forEach((sq, k) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'move', x: (fx - 2) * CELL, y: GH * (k ? 0.64 : 0.36) * CELL }));

@@ -28,7 +28,7 @@ if (q.has('debug')) {
   const sum = (l) => ({ able: l.filter((s) => s.alive && !s.downed).length, down: l.filter((s) => s.alive && s.downed).length, dead: l.filter((s) => !s.alive).length,
     acts: l.filter((s) => s.alive).reduce((a, s) => ((a[s.action] = (a[s.action] || 0) + 1), a), {}) });
   pre.textContent = 'TURN ' + game.turn + ' ' + game.phase + ' winner ' + game.winner + '\nT0 ' + JSON.stringify(sum(team(0))) + '\nT1 ' + JSON.stringify(sum(team(1))) +
-    '\nSTRUCTS ' + JSON.stringify(game.world.structs.map((d) => ({ type: d.type, team: d.team, x0: d.x0, y0: d.y0, complete: d.complete, hp: +d.hp.toFixed(2), crew: d.crew.length }))) +
+    '\nSTRUCTS ' + JSON.stringify(game.world.structs.map((d) => ({ type: d.type, team: d.team, x0: d.x0, y0: d.y0, complete: d.complete, hp: +d.hp.toFixed(2), crew: d.crew.length, done: d.cells.filter((c) => game.world.depth[c] >= game.world.target[c] - 0.04).length + '/' + d.cells.length, work: d.cells.filter((c) => game.world.work[d.team].has(c)).length }))) +
     '\nSQUADS ' + JSON.stringify(game.squads.map((s) => ({ name: s.name, order: s.order && s.order.kind, able: s.members.filter((m) => m.alive && !m.downed).length }))) +
     '\nLOG ' + JSON.stringify(game.log.map((c) => c.turn + ':' + c.team + ':' + c.t + (c.kind ? '/' + c.kind : '')));
   document.body.appendChild(pre);

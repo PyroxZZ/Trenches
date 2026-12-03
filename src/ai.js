@@ -74,6 +74,11 @@ export class AIPlayer {
       if (pts.length > 1) cmd({ t: 'dig', pts, r: 0.9, depth: DEPTH.trench });
     }
     if (g.turn === 3) cmd({ t: 'build', kind: 'dugout', cx: fx - d * 7, cy: Math.round(GH * 0.5) });
+    // Field guns well behind the line: one early, a second later on.
+    const gunCount = w.structs.filter((p) => p.team === team && p.type === 'gun').length;
+    if ((g.turn >= 2 && gunCount < 1) || (g.turn >= 6 && gunCount < 2)) {
+      cmd({ t: 'build', kind: 'gun', cx: fx - d * (28 + gunCount * 4), cy: Math.round(GH * (gunCount ? 0.68 : 0.32)) });
+    }
 
     // --- Where is the player? Men in no man's land are an attack coming in.
     const enemies = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed);
@@ -122,7 +127,7 @@ export class AIPlayer {
         const sq = ready.sort((a, b) => Math.abs(g.squadCentre(a).y / CELL - bestY) - Math.abs(g.squadCentre(b).y / CELL - bestY))[0];
         cmd({ t: 'order', squad: sq.id, kind: 'attack', x: (efx + 0.5) * CELL, y: bestY * CELL });
         this.attackSquad = sq.id;
-        if (g.charges[team] > 0) cmd({ t: 'barrage', x: (efx + 0.5) * CELL, y: bestY * CELL });
+        if (g.gunsReady(team).length) cmd({ t: 'barrage', x: (efx + 0.5) * CELL, y: bestY * CELL });
       }
     }
 
@@ -134,7 +139,7 @@ export class AIPlayer {
         const sc = g.squadCentre(sq);
         if (Math.abs(sc.x / CELL - fx) > 8) cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx + 0.5) * CELL, y: c.y });
       }
-      if (g.charges[team] > 0 && !g.barrages.some((b) => b.team === team)) cmd({ t: 'barrage', x: c.x, y: c.y });
+      if (g.gunsReady(team).length > 0 && !g.barrages.some((b) => b.team === team)) cmd({ t: 'barrage', x: c.x, y: c.y });
     } else {
       // Reinforcements and stragglers far from the front go up to it, spread along its length.
       const holders = mine.filter((sq) => sq.id !== this.attackSquad && able(sq).length);
@@ -149,9 +154,9 @@ export class AIPlayer {
     }
 
     // Barrage the player's busiest spot if there is one to spare and nothing better to do with it.
-    if (g.charges[team] > 1) {
+    if (g.gunsReady(team).length && !g.barrages.some((b) => b.team === team)) {
       const front = enemies.filter((s) => Math.abs(s.x / CELL - efx) < 12);
-      if (front.length >= 4) { const c = cluster(front); cmd({ t: 'barrage', x: c.x, y: c.y }); }
+      if (front.length >= 4 && random() < 0.6) { const c = cluster(front); cmd({ t: 'barrage', x: c.x, y: c.y }); }
     }
   }
 }

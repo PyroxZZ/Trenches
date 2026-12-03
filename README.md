@@ -36,19 +36,20 @@ When you push changes, close the app fully and reopen it to get the new version.
 
 Build tools: **Trench** (full fire trench), **Shallow** (crawl trench, quick to dig),
 **Dugout** (deep shelter), **MG post** (covers the front with machine-gun fire, crewed by two men),
-**Mortar** (lobs rounds up to 70 cells), and **Erase** (removes unfinished chalk lines).
+**Mortar** (lobs rounds up to 70 cells), **Artillery** (a field gun that fires your barrages), and **Erase** (removes unfinished chalk lines).
 
 Command tools:
 - **Orders:** draw an arrow starting on one of your sections. End it in your lines to move there, or
   across no man's land (or on the enemy) to attack. Attack arrows are red.
 - **Fire:** tap a point. Every mortar in range fires on it next day, walking its rounds in.
-- **Barrage:** tap a point for a heavy artillery barrage. You get a new one every three turns.
+- **Barrage:** tap a point and every crewed, loaded field gun fires 9 rounds on it next day. Build
+  **Artillery** first; each gun then needs two turns to reload. The badge shows guns ready.
 
 **Look** pans only. **Swap** puts the toolbars on the other side for left-handed players.
 
 ## What's in the prototype
 
-- **Digging:** soldiers claim chalked cells, dig them out with a full shovel animation and
+- **Digging:** emplacements and dugouts are dug first, wherever they are. Soldiers claim chalked cells, dig them out with a full shovel animation and
   throw the dirt forward onto the parapet facing the enemy. They extend existing trench rather than starting
   random holes, and spread out along the line.
 - **Utility AI:** every soldier scores dig, rest, idle, take cover, help the wounded and panic

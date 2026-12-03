@@ -72,7 +72,7 @@ export class UI {
     this.endBtn.style.setProperty('--p', plan ? 0 : 1 - Math.max(0, g.turnT) / TURN_TIME);
     this.$('btn-pause').disabled = plan;
     this.$('btn-speed').disabled = plan;
-    this.$('tool-barrage-n').textContent = g.charges[team];
+    this.$('tool-barrage-n').textContent = g.gunsReady(team).length;
 
     const mine = g.soldiers.filter((s) => s.team === team);
     const theirs = g.soldiers.filter((s) => s.team !== team);

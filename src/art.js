@@ -199,7 +199,7 @@ export function renderBunker(d, dmg) {
 // The weapon itself is drawn live on top (it turns to aim).
 export function renderPost(p) {
   const W = p.w * CELL, H = p.h * CELL;
-  const m = 6;
+  const m = p.type === 'gun' ? 8 : 6;
   const c = document.createElement('canvas');
   c.width = Math.ceil((W + m * 2) * S);
   c.height = Math.ceil((H + m * 2) * S);
@@ -207,7 +207,7 @@ export function renderPost(p) {
   const r = rng(p.id * 104729 + 7);
   ctx.setTransform(S, 0, 0, S, m * S, m * S);
   const cx = W / 2, cy = H / 2;
-  const R = p.type === 'mg' ? 8.2 : 8.8;
+  const R = p.type === 'gun' ? 12.5 : p.type === 'mg' ? 8.2 : 8.8;
   // Dark pit floor.
   ctx.fillStyle = 'rgba(30,22,14,0.55)';
   ctx.beginPath(); ctx.arc(cx, cy, R - 1.6, 0, 6.2832); ctx.fill();
@@ -226,7 +226,7 @@ export function renderPost(p) {
   }
   // Sandbag ring, with a gap facing the rear.
   const rear = p.team === 1 ? 0 : Math.PI;
-  const n = 11;
+  const n = p.type === 'gun' ? 16 : 11;
   for (let k = 0; k < n; k++) {
     const a = (k / n) * Math.PI * 2;
     let d = a - rear;

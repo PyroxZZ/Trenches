@@ -423,17 +423,17 @@ export class Soldier {
     this.digging = true;
     this.posture = 'dig';
     this.stanceGoal = w.depth[this.digCell] > 0.4 ? 0.25 : 0;
-    const rate = (0.8 + 0.35 * this.diligence) * (1 - 0.4 * this.fatigue) * (this.limpT > 0 ? 0.6 : 1);
+    const rate = 1.25 * (0.8 + 0.35 * this.diligence) * (1 - 0.4 * this.fatigue) * (this.limpT > 0 ? 0.6 : 1);
     const prev = this.digT;
     const t = prev + dt * rate;
     if (prev < 0.62 && t >= 0.62) {
-      const got = w.dig(this.digCell, 0.15 * (0.85 + 0.3 * this.diligence));
+      const got = w.dig(this.digCell, 0.3 * (0.85 + 0.3 * this.diligence));
       const a = this.angle;
       const bx = this.x + Math.cos(a) * 8, by = this.y + Math.sin(a) * 8;
       let tx, ty;
       if (sp >= 0) { [tx, ty] = w.center(sp); } else { tx = bx + Math.cos(a) * 10; ty = by + Math.sin(a) * 10; }
       g.fx.dirtThrow(bx, by, tx, ty, got > 0.05 ? 6 : 3);
-      this.fatigue = Math.min(1, this.fatigue + 0.011 * (1.25 - 0.4 * this.steadiness));
+      this.fatigue = Math.min(1, this.fatigue + 0.007 * (1.25 - 0.4 * this.steadiness));
       g.sfxDig(this);
       if (random() < 0.025) this.say(g, BARK.dig);
     }
@@ -450,10 +450,13 @@ export class Soldier {
       const cl = w.claim[i];
       if (cl >= 0 && cl !== this.id) continue;
       const x = i % GW, y = (i / GW) | 0;
-      // Work near the squad's position; far-off jobs are for other squads.
+      // Prefer work near the squad's position, but go further afield if nobody else is doing it.
       const da = Math.hypot(x + 0.5 - acx, y + 0.5 - acy);
-      if (da > 32) continue;
-      let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) + da * 0.3;
+      const dm = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      let s = dm + da * 0.3 + Math.max(0, da - 24) * 1.5;
+      // Emplacements and dugouts come first, wherever they are: a gun pit is worth more than
+      // another yard of trench. Each square takes one man, so a pit only draws a few away.
+      if (w.structId[i] >= 0) s = dm * 0.6 - 12;
       const dugNb = (x > 0 && w.depth[i - 1] > 0.15) || (x < GW - 1 && w.depth[i + 1] > 0.15) ||
         (y > 0 && w.depth[i - GW] > 0.15) || (y < GH - 1 && w.depth[i + GW] > 0.15) || w.depth[i] > 0.15;
       if (!dugNb) s += 3;
