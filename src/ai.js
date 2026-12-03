@@ -15,9 +15,15 @@ export class AIPlayer {
     const team = this.team, d = fwdX(team), w = g.world;
     const fx = g.frontX(team);
     const cmd = (c) => g.issue({ team, ...c });
-    const zig = (x, y0, y1, amp) => {
+    // A fire trench the classic way: straight bays joined by short 45-degree traverses.
+    const zig = (x, y0, y1) => {
       const pts = [];
-      for (let y = y0, k = 0; y <= y1; y += 7, k++) pts.push({ x: (x + (k % 2 ? -amp : amp)) * CELL, y: y * CELL });
+      let side = 0;
+      for (let y = y0; y <= y1; y += 8) {
+        pts.push({ x: (x - 1.5 + side * 3) * CELL, y: y * CELL });
+        pts.push({ x: (x - 1.5 + side * 3) * CELL, y: Math.min(y1, y + 5) * CELL });
+        side = 1 - side;
+      }
       return pts;
     };
     const mine = g.squads.filter((s) => s.team === team);
@@ -30,12 +36,12 @@ export class AIPlayer {
     // with the men sent up to dig it, then the rest of the line and a communication trench back
     // to the supply bunker, then guns and dugouts.
     if (g.turn === 1) {
-      cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.22), Math.round(GH * 0.78), 2.5), r: 1.05, depth: DEPTH.trench });
+      cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.22), Math.round(GH * 0.78)), r: 1.05, depth: DEPTH.trench });
       mine.forEach((sq, k) => cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx - d * 3) * CELL, y: GH * (k % 2 ? 0.64 : 0.36) * CELL }));
     }
     if (g.turn === 2) {
-      cmd({ t: 'dig', pts: zig(fx, 4, Math.round(GH * 0.22), 2.5), r: 1.05, depth: DEPTH.trench });
-      cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.78), GH - 4, 2.5), r: 1.05, depth: DEPTH.trench });
+      cmd({ t: 'dig', pts: zig(fx, 4, Math.round(GH * 0.22)), r: 1.05, depth: DEPTH.trench });
+      cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.78), GH - 4), r: 1.05, depth: DEPTH.trench });
       const [hx, hy] = g.bunkerPos(team);
       const comm = [];
       for (let k = 0; k <= 8; k++) comm.push({ x: (hx + d * 3 + ((fx - hx - d * 3) * k) / 8) * CELL, y: (hy + (k % 2 ? 3 : -1)) * CELL });

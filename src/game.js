@@ -108,18 +108,12 @@ export class Game {
     }
   }
 
-  // Mark a polyline of cells for digging (or dig it straight away when building the start position).
-  stampLine(team, pts, r, depth) {
+  // Mark the cells of a trench for digging. The line is snapped to the grid (see snapPath), so
+  // what the player sees in the preview is exactly what gets dug.
+  stampLine(team, pts, width, depth) {
     const w = this.world;
-    for (const p of resample(pts)) {
-      const cx = p.x / CELL, cy = p.y / CELL;
-      for (let y = Math.floor(cy - r - 1); y <= Math.ceil(cy + r); y++) {
-        for (let x = Math.floor(cx - r - 1); x <= Math.ceil(cx + r); x++) {
-          if (!w.inb(x, y) || !this.canBuildAt(team, x)) continue;
-          if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > r) continue;
-          w.addBlueprint(y * GW + x, depth, team);
-        }
-      }
+    for (const i of gridCells(snapPath(pts, width), width)) {
+      if (this.canBuildAt(team, i % GW)) w.addBlueprint(i, depth, team);
     }
   }
 
@@ -195,7 +189,7 @@ export class Game {
     const w = this.world;
     switch (c.t) {
       case 'dig':
-        this.stampLine(c.team, c.pts, c.r, c.depth);
+        this.stampLine(c.team, c.pts, c.w || (c.r >= 0.9 ? 2 : 1), c.depth);
         return true;
       case 'build': {
         if (!this.canBuildAt(c.team, c.cx) || !STRUCT[c.kind] || c.kind === 'hq') return false;
@@ -372,7 +366,13 @@ export class Game {
     this.updateSquads(dt);
     this.updateCapture(dt);
     for (const d of this.world.structs) {
-      if ((d.type === 'dugout' || d.type === 'hq') && d.complete && d.art && random() < dt * 1.2 && this.dugoutOccupants(d)) {
+      // Between hits the men shore up damaged works again: about two minutes from badly hit to sound.
+      if (d.complete && d.hp < 1 && this.dangerAtCell(d.cells[0]) < 0.3) {
+        const was = d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2;
+        d.hp = Math.min(1, d.hp + dt * 0.008);
+        if ((d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2) !== was) d.art = null;
+      }
+      if ((d.type === 'dugout' || d.type === 'hq') && d.complete && d.art && Math.random() < dt * 1.2 && this.dugoutOccupants(d)) {
         const [px, py] = d.art.pts.pipe;
         this.fx.puff(px, py);
       }
@@ -729,7 +729,10 @@ export class Game {
     }
     let wrecked = false;
     if (hitSt) {
-      hitSt.hp -= (big ? 0.35 : 0.22) * (hitSt.type === 'hq' ? 0.5 : 1);
+      // Dugouts are built to take shelling: a heavy shell takes off about an eighth, a mortar round
+      // a twentieth. Gun pits are only sandbags and suffer more.
+      const shelter = hitSt.type === 'dugout' || hitSt.type === 'hq';
+      hitSt.hp -= (big ? 0.35 : 0.22) * (shelter ? (hitSt.type === 'hq' ? 0.25 : 0.36) : 0.8);
       hitSt.art = null;
       wrecked = hitSt.hp <= 0;
     }
@@ -890,7 +893,7 @@ export class Game {
     }
     if (st.tool === 'fire' || st.tool === 'barrage') { this.tapAt(end.x, end.y); return; }
     const depth = st.tool === 'crawl' ? DEPTH.crawl : DEPTH.trench;
-    this.issue({ t: 'dig', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })), r: strokeRadius(st), depth });
+    this.issue({ t: 'dig', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })), w: st.tool === 'crawl' ? 1 : 2, depth });
   }
 
   eraseAt(wx, wy) {
@@ -1293,29 +1296,34 @@ export class Game {
     const st = this.input.stroke;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const digTool = this.tool === 'trench' || this.tool === 'crawl';
+    const near = st && st.tip ? st.tip : this.hover;
+    if (digTool && near && this.phase === 'plan') drawGrid(ctx, near.x, near.y);
     if (st && (st.tool === 'trench' || st.tool === 'crawl')) {
-      // Preview exactly what will be dug: the straightened line, plus the stabilizer string to the pen tip.
-      const pts = st.pts.length > 1 ? straighten(st.pts) : st.pts;
-      const end = pts[pts.length - 1];
-      ctx.strokeStyle = 'rgba(240,232,210,0.3)';
-      ctx.lineWidth = strokeRadius(st) * 2 * CELL;
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (const p of pts) ctx.lineTo(p.x, p.y);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,250,235,0.85)';
-      ctx.lineWidth = 0.8;
-      ctx.setLineDash([3, 2]);
-      ctx.stroke();
-      if (st.tip) {
-        ctx.setLineDash([]);
-        ctx.strokeStyle = 'rgba(255,250,235,0.35)';
-        ctx.lineWidth = 0.5;
-        ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.lineTo(st.tip.x, st.tip.y); ctx.stroke();
-        ctx.fillStyle = 'rgba(255,250,235,0.9)';
-        ctx.beginPath(); ctx.arc(end.x, end.y, 1.2, 0, 6.2832); ctx.fill();
+      // Preview exactly what will be dug: the grid squares of the snapped line, including the
+      // stretch still trailing behind the pen on the stabilizer string.
+      const width = st.tool === 'crawl' ? 1 : 2;
+      const raw = st.tip ? [...st.pts, st.tip] : st.pts;
+      const nodes = snapPath(straighten(raw), width);
+      ctx.fillStyle = 'rgba(240,232,210,0.28)';
+      ctx.strokeStyle = 'rgba(255,250,235,0.55)';
+      ctx.lineWidth = 0.35;
+      for (const i of gridCells(nodes, width)) {
+        const x = (i % GW) * CELL, y = ((i / GW) | 0) * CELL;
+        if (!this.canBuildAt(this.team, i % GW)) { ctx.fillStyle = 'rgba(255,120,100,0.3)'; ctx.fillRect(x, y, CELL, CELL); ctx.fillStyle = 'rgba(240,232,210,0.28)'; continue; }
+        ctx.fillRect(x, y, CELL, CELL);
+        ctx.strokeRect(x + 0.2, y + 0.2, CELL - 0.4, CELL - 0.4);
       }
+      // The centre line, with a dot at each bend.
+      ctx.strokeStyle = 'rgba(255,250,235,0.9)';
+      ctx.lineWidth = 0.7;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      nodes.forEach((n, k) => (k ? ctx.lineTo(n.x * CELL, n.y * CELL) : ctx.moveTo(n.x * CELL, n.y * CELL)));
+      ctx.stroke();
       ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,250,235,0.95)';
+      for (const n of nodes) { ctx.beginPath(); ctx.arc(n.x * CELL, n.y * CELL, 1, 0, 6.2832); ctx.fill(); }
     }
     if (st && st.tool === 'order' && st.tip) {
       const a = st.pts[0];
@@ -1351,8 +1359,15 @@ export class Game {
           ctx.beginPath(); ctx.arc((x0 + 1) * CELL, (y0 + 1) * CELL, RANGE[kind] * CELL, kind === 'mg' ? -1.25 : 0, kind === 'mg' ? 1.25 : 6.2832); ctx.stroke();
         }
       }
-    } else if (this.hover && !st && (this.tool === 'trench' || this.tool === 'crawl' || this.tool === 'erase')) {
-      const r = this.tool === 'crawl' ? 0.72 : this.tool === 'erase' ? 1.6 : 1.05;
+    } else if (this.hover && !st && digTool) {
+      // The brush: the squares a tap here would start.
+      const width = this.tool === 'crawl' ? 1 : 2;
+      ctx.strokeStyle = 'rgba(255,250,235,0.75)';
+      ctx.lineWidth = 0.6;
+      ctx.setLineDash([2, 1.5]);
+      for (const i of gridCells(snapPath([this.hover], width), width)) ctx.strokeRect((i % GW) * CELL + 0.3, ((i / GW) | 0) * CELL + 0.3, CELL - 0.6, CELL - 0.6);
+    } else if (this.hover && !st && this.tool === 'erase') {
+      const r = 1.6;
       ctx.strokeStyle = 'rgba(255,250,235,0.6)';
       ctx.lineWidth = 0.6;
       ctx.setLineDash([2, 2]);
@@ -1447,15 +1462,6 @@ function crosshair(ctx, x, y, r, a, col) {
   ctx.stroke();
 }
 
-// One width for the whole stroke, set by the average pen pressure. Per-point width made lumpy edges.
-function strokeRadius(st) {
-  const base = st.tool === 'crawl' ? 0.72 : 1.05;
-  if (st.src !== 'pen' || !st.pts.length) return base;
-  let sum = 0;
-  for (const p of st.pts) sum += p.p;
-  return base * (0.8 + 0.5 * clamp(sum / st.pts.length, 0, 1));
-}
-
 // Straighten a stroke into a few straight segments (Ramer-Douglas-Peucker): wobble smaller than
 // STRAIGHT_TOL disappears, real corners such as zigzag bends are kept sharp.
 const STRAIGHT_TOL = CELL * 0.75;
@@ -1482,23 +1488,66 @@ export function straighten(pts) {
   return pts.filter((_, i) => keep[i]);
 }
 
-// Points at even spacing along the polyline, for stamping the trench into the grid.
-function resample(pts) {
-  const step = CELL * 0.35;
-  const res = [pts[0]];
-  if (pts.length < 2) return res;
-  let carry = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1];
-    const len = Math.hypot(b.x - a.x, b.y - a.y);
-    let d = step - carry;
-    while (d <= len) {
-      const t = d / len;
-      res.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-      d += step;
-    }
-    carry = len - (d - step);
+// Snap a stroke to the grid. Points go to grid nodes (cell corners for 2-wide trenches, cell
+// centres for 1-wide), and every segment runs straight, across or at 45 degrees, so trenches come
+// out as clean runs of squares and crisp zigzags. Returns points in cell units.
+export function snapPath(pts, width) {
+  const off = width % 2 ? 0.5 : 0;
+  const node = (p) => ({ x: Math.round(p.x / CELL - off) + off, y: Math.round(p.y / CELL - off) + off });
+  const out = [node(pts[0])];
+  let dir = null;
+  for (let k = 1; k < pts.length; k++) {
+    const prev = out[out.length - 1];
+    const dx = pts[k].x / CELL - prev.x, dy = pts[k].y / CELL - prev.y;
+    if (Math.hypot(dx, dy) < 0.7) continue;
+    const a = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+    const ux = Math.round(Math.cos(a)), uy = Math.round(Math.sin(a));
+    const steps = Math.round((dx * ux + dy * uy) / (ux * ux + uy * uy));
+    if (steps <= 0) continue;
+    const q = { x: prev.x + ux * steps, y: prev.y + uy * steps };
+    // Carry straight on rather than adding a bend when the direction hasn't changed.
+    if (dir && dir.x === ux && dir.y === uy && out.length > 1) out[out.length - 1] = q;
+    else out.push(q);
+    dir = { x: ux, y: uy };
   }
-  res.push(pts[pts.length - 1]);
-  return res;
+  return out;
+}
+
+// The cells a snapped line covers: every cell whose centre is within half the trench width of
+// the line, measured square to it. Diagonal runs come out as an even staircase the same width
+// as straight runs.
+export function gridCells(nodes, width) {
+  const set = new Set();
+  const lim = width === 1 ? 0.75 : 0.95;
+  const segs = nodes.length > 1 ? nodes.slice(1).map((b, k) => [nodes[k], b]) : [[nodes[0], nodes[0]]];
+  for (const [a, b] of segs) {
+    const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+    for (let cy = Math.floor(Math.min(a.y, b.y) - 2); cy <= Math.ceil(Math.max(a.y, b.y) + 1); cy++) {
+      for (let cx = Math.floor(Math.min(a.x, b.x) - 2); cx <= Math.ceil(Math.max(a.x, b.x) + 1); cx++) {
+        if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) continue;
+        const px = cx + 0.5, py = cy + 0.5;
+        const t = L2 ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / L2)) : 0;
+        if (Math.hypot(px - a.x - dx * t, py - a.y - dy * t) <= lim) set.add(cy * GW + cx);
+      }
+    }
+  }
+  return set;
+}
+
+// Faint grid lines round the pen while drawing trenches, fading out with distance.
+function drawGrid(ctx, x, y) {
+  const R = 10;
+  const cx = Math.round(x / CELL), cy = Math.round(y / CELL);
+  ctx.save();
+  ctx.lineWidth = 0.3;
+  for (let k = -R; k <= R; k++) {
+    const a = 0.22 * (1 - Math.abs(k) / (R + 1));
+    const span = Math.sqrt(Math.max(0, R * R - k * k));
+    ctx.strokeStyle = `rgba(255,250,235,${a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo((cx + k) * CELL, (cy - span) * CELL); ctx.lineTo((cx + k) * CELL, (cy + span) * CELL);
+    ctx.moveTo((cx - span) * CELL, (cy + k) * CELL); ctx.lineTo((cx + span) * CELL, (cy + k) * CELL);
+    ctx.stroke();
+  }
+  ctx.restore();
 }

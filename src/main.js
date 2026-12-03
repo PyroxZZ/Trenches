@@ -8,6 +8,16 @@ if (q.has('demo')) game.runDemo(q.get('demo'));
 // Test hooks: ?turns=3 plays three whole turns; ?ff=10 ends the night and plays 10 s of the day.
 if (q.has('turns')) game.runTurns(parseInt(q.get('turns'), 10) || 1);
 if (q.has('ff')) { game.endTurn(); for (let i = 0; i < (parseFloat(q.get('ff')) || 0) * 60 && game.phase === 'resolve'; i++) game.update(1 / 60); }
+// ?pentest shows a half-drawn zigzag trench stroke, to check the snapped preview.
+if (q.has('pentest')) {
+  const C = 8, pts = [];
+  for (let k = 0; k <= 30; k++) {
+    const x = 40 + k * 0.9, seg = Math.floor(k / 6);
+    pts.push({ x: x * C + Math.sin(k) * 2, y: (50 + (seg % 2 ? (k % 6) : 6 - (k % 6)) * 0.9) * C + Math.cos(k * 1.3) * 2, p: 0.5 });
+  }
+  game.input.stroke = { id: 1, src: 'pen', tool: 'trench', pts: pts.slice(0, 26), tip: pts[30], t0: 0, sx0: 0, sy0: 0, maxD: 99 };
+  game.cam.x = 54 * C; game.cam.y = 53 * C; game.cam.zoom = 4; game.clampCam();
+}
 if (q.has('zoom')) { game.cam.zoom = parseFloat(q.get('zoom')) || 2; game.clampCam(); }
 // ?at=90,78 centres the camera on a grid cell.
 if (q.has('at')) { const [cx, cy] = q.get('at').split(',').map(Number); game.cam.x = cx * 8; game.cam.y = cy * 8; game.clampCam(); }

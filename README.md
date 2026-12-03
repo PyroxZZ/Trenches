@@ -27,8 +27,8 @@ When you push changes, close the app fully and reopen it to get the new version.
 
 | Input | Action |
 | --- | --- |
-| Pencil | Draws with the selected tool. Pressure makes the trench wider. |
-| Pencil hover (M2+ iPads) | Previews where the trench will go |
+| Pencil | Draws with the selected tool. Trenches snap to the grid, straight or at 45°, and the squares that will be dug show while you draw. |
+| Pencil hover (M2+ iPads) | Shows the grid and the squares a trench would start on |
 | One finger | Draws, until a Pencil has been used. After that, one finger moves the map. |
 | Two fingers | Pinch to zoom and pan |
 | Tap a soldier | Shows his name, traits, what he's doing, health, fear and fatigue |
@@ -60,7 +60,7 @@ Command tools:
   tired, flinching at blasts, diving prone when a shell whistles in, barks.
 - **Artillery:** shells collapse trench walls (the chalk comes back, so men re-dig), make craters,
   and wound or kill. Shrapnel carries along straight open trench but is stopped by bends, so
-  zigzags save lives. Dugouts protect until they take too many hits.
+  zigzags save lives. Dugouts take about eight heavy shells to wreck and are shored up again between bombardments.
 - **Trenches are real cover:** a man crouched in a full trench can't be hit by rifle or MG fire
   from outside it; standing up to fire shows only head and shoulders. Men stoop when moving along
   a trench and are drawn sunk into it. Climbing out or dropping in takes about a second, so paths
@@ -79,6 +79,7 @@ URL parameters for quick testing:
 
 - `?demo` orders a sample line: a zigzag trench, an MG post and a mortar, with both sections sent up.
 - `?nohint` hides the intro card.
+- `?pentest` shows a half-drawn zigzag stroke, to check the snapped preview.
 - `?demo=attack` also orders 1st Section to attack behind a barrage.
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
