@@ -14,6 +14,19 @@ const COL1 = {
   ...COL0, uniform: '#5f655a', uniformHi: 'rgba(230,240,255,0.07)', trousers: '#4b5049', sleeve: '#596056',
   helmet: '#3f4440', rim: '#2a2e2b', pack: '#55503e', strap: '#3a3a30',
 };
+// Darker versions of each palette for men down in a trench, in the wall's shadow.
+function shade(pal, k) {
+  const out = {};
+  for (const key in pal) {
+    const v = pal[key];
+    if (v[0] !== '#') { out[key] = v; continue; }
+    const n = parseInt(v.slice(1), 16);
+    const mix = (c, t) => Math.round(c + (t - c) * k);
+    out[key] = `rgb(${mix(n >> 16, 30)},${mix((n >> 8) & 255, 24)},${mix(n & 255, 16)})`;
+  }
+  return out;
+}
+const PAL = [COL0, COL1].map((p) => [0, 1, 2, 3, 4].map((l) => shade(p, l * 0.11)));
 let COL = COL0;
 const SQUAD_MARK = [['#e0cf98', '#a3c4e0', '#acd494', '#d8aad4'], ['#e0a08a', '#e6c07a', '#c99ad8', '#9ad8c8']];
 
@@ -80,7 +93,8 @@ function drawHead(ctx, s, hx, hy, localAng, scale, bare) {
 }
 
 export function drawSoldier(ctx, s, t, selected) {
-  COL = s.team === 1 ? COL1 : COL0;
+  const sunk = s.alive && !s.downed ? s.sunk || 0 : 0;
+  COL = PAL[s.team][Math.round(sunk * 4)];
   ctx.save();
   ctx.translate(s.x, s.y);
   ctx.lineCap = 'round';
@@ -100,8 +114,12 @@ export function drawSoldier(ctx, s, t, selected) {
   const ph = s.walkPhase * 2;
   const mv = clamp(s.moveAmt, 0, 1.4);
 
-  ell(ctx, 1.2, 1.6, 3.7 + prone * 2.6, 3.4, 'rgba(0,0,0,0.22)', s.angle);
+  // Down in a trench he casts almost no shadow and looks smaller from above.
+  ell(ctx, 1.2 * (1 - sunk), 1.6 * (1 - sunk), 3.7 + prone * 2.6, 3.4, `rgba(0,0,0,${(0.22 * (1 - sunk * 0.6)).toFixed(3)})`, s.angle);
   ctx.rotate(s.angle);
+  if (sunk > 0.02) ctx.scale(1 - sunk * 0.1, 1 - sunk * 0.1);
+  // Climbing in or out: a heave up and over.
+  if (s.climbT > 0) { const c = Math.sin(Math.min(1, s.climbT) * Math.PI); ctx.scale(1 + c * 0.08, 1 + c * 0.08); }
   if (fl > 0.05) ctx.translate((Math.random() - 0.5) * fl * 0.8, (Math.random() - 0.5) * fl * 0.8);
 
   // Legs and boots.

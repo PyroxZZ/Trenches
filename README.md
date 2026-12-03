@@ -36,7 +36,7 @@ When you push changes, close the app fully and reopen it to get the new version.
 
 Build tools: **Trench** (full fire trench), **Shallow** (crawl trench, quick to dig),
 **Dugout** (deep shelter), **MG post** (covers the front with machine-gun fire, crewed by two men),
-**Mortar** (lobs rounds up to 100 cells), and **Erase** (removes unfinished chalk lines).
+**Mortar** (lobs rounds up to 70 cells), and **Erase** (removes unfinished chalk lines).
 
 Command tools:
 - **Orders:** draw an arrow starting on one of your sections. End it in your lines to move there, or
@@ -61,6 +61,11 @@ Command tools:
 - **Artillery:** shells collapse trench walls (the chalk comes back, so men re-dig), make craters,
   and wound or kill. Shrapnel carries along straight open trench but is stopped by bends, so
   zigzags save lives. Dugouts protect until they take too many hits.
+- **Trenches are real cover:** a man crouched in a full trench can't be hit by rifle or MG fire
+  from outside it; standing up to fire shows only head and shoulders. Men stoop when moving along
+  a trench and are drawn sunk into it. Climbing out or dropping in takes about a second, so paths
+  follow the trench lines and men only go over the top when it's really the shorter way.
+- **Ranges:** rifle 26 cells, MG 40, mortar 70.
 - **Combat:** riflemen pick the most exposed target in range, come up on the fire step to shoot and
   duck to reload. Near misses frighten men; frightened men keep their heads down. Attackers run
   forward, stop to fire, and go to ground when pinned. MG posts fire bursts across their arc,

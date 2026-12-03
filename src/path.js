@@ -52,7 +52,8 @@ function h(a, b) {
 }
 
 // Returns the cells to walk through (excluding start, ending at goal or the closest reachable cell).
-export function findPath(start, goal, costFn, maxExpand = 5000) {
+// edgeFn(from, to), if given, adds the cost of the step itself (climbing in or out of a trench).
+export function findPath(start, goal, costFn, maxExpand = 5000, edgeFn = null) {
   if (start === goal) return [goal];
   gen++;
   hsize = 0;
@@ -76,7 +77,7 @@ export function findPath(start, goal, costFn, maxExpand = 5000) {
       if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) continue;
       const n = ny * GW + nx;
       if (closed[n] === gen) continue;
-      const ng = gScore[cur] + DC[k] * costFn(n);
+      const ng = gScore[cur] + DC[k] * costFn(n) + (edgeFn ? edgeFn(cur, n) : 0);
       if (seen[n] !== gen || ng < gScore[n]) {
         seen[n] = gen;
         gScore[n] = ng;

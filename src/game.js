@@ -4,7 +4,7 @@
 // Every player action is a command object passed to issue(). The AI opponent issues the same
 // commands, and the simulation only uses seeded randomness, so a server can later run the same
 // game for two human players.
-import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, fwd, fwdX } from './config.js';
+import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, fwd, fwdX } from './config.js';
 import { clamp, rand, pick, gauss, random, setSeed, angDiff, turnToward } from './util.js';
 import { World, K_STRUCT } from './world.js';
 import { TerrainRenderer } from './terrain.js';
@@ -69,6 +69,9 @@ export class Game {
     this.crewT = 0;
     this.costCalm = (i) => this.cellCost(i, false);
     this.costFear = (i) => this.cellCost(i, true);
+    // Climbing out of or down into a trench costs as much as walking ~7 cells, so men follow the
+    // trench lines and only go over the top when it is really the shorter way.
+    this.edgeCost = (a, b) => ((this.world.depth[a] >= TRENCH_DEPTH) !== (this.world.depth[b] >= TRENCH_DEPTH) ? 7 : 0);
 
     this.setupSides();
     this.terrain = new TerrainRenderer(this.world);
@@ -379,7 +382,7 @@ export class Game {
 
   // ---------------------------------------------------------------- queries used by the AI
   findPath(start, goal, fearful) {
-    return findPath(start, goal, fearful ? this.costFear : this.costCalm, 9000);
+    return findPath(start, goal, fearful ? this.costFear : this.costCalm, 12000, this.edgeCost);
   }
 
   cellCost(i, fearful) {
@@ -440,11 +443,24 @@ export class Game {
     return n;
   }
 
-  // How easy a man is to hit: 0 hidden, 1 standing in the open.
+  // How easy a man is to hit with a bullet: 0 hidden, 1 standing in the open.
+  // In a proper trench a man keeping his head down cannot be hit from outside it at all; standing
+  // up to fire shows only head and shoulders. Shelling is handled separately (see impact).
   exposure(f) {
     if (!f.alive || f.inDugout >= 0) return 0;
-    const c = Math.min(1, this.world.cover(f.cell));
-    let e = f.exposed || f.digging || f.moveAmt > 0.4 ? 1 - c * 0.65 : 1 - c * 0.93;
+    const w = this.world, d = w.depth[f.cell];
+    if (f.climbT > 0) return 0.9;
+    if (d >= 0.7) {
+      if (f.exposed || f.posture === 'aim') return 0.28;
+      if (f.digging) return 0.08;
+      return f.stance < 0.45 && !f.path ? 0.1 : 0;
+    }
+    if (d >= 0.35) {
+      if (f.exposed) return 0.45;
+      return f.stance > 1.5 ? 0.06 : f.stance > 0.6 ? 0.2 : 0.55;
+    }
+    let e = f.exposed || f.moveAmt > 0.4 ? 1 : 0.9;
+    e *= 1 - Math.min(0.6, w.crater[f.cell] * 0.6);
     if (f.stance > 1.5) e *= 0.45; else if (f.stance > 0.6) e *= 0.75;
     return e;
   }
@@ -742,6 +758,8 @@ export class Game {
         p = 1 - Math.min(0.6, w.crater[s.cell] * 0.5);
       }
       if (s.stance > 1.5) p *= 0.55;
+      // Crouched down in a trench, only a burst in the trench itself really reaches him.
+      if (inTrench && !blastInTrench && s.stance > 0.6) p *= 0.4;
       let dmg = 0, knock = 0;
       if (d < reach && p > 0) {
         const f = 1 - d / reach;

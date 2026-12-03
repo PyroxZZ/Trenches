@@ -3,7 +3,7 @@
 // fight, dig, crew a weapon, take cover, help the wounded, rest, or idle. Actions drive movement,
 // posture and animation. Small behaviours (glancing around, flinching, ducking at a whistle,
 // chatting, smoking) are what make them feel alive.
-import { CELL, GW, GH, WORLD_W, WORLD_H, RANGE, fwd } from './config.js';
+import { CELL, GW, GH, WORLD_W, WORLD_H, RANGE, TRENCH_DEPTH, fwd } from './config.js';
 import { clamp, rand, pick, random, angDiff, turnToward, damp } from './util.js';
 
 const SURNAMES = ['Baker', 'Hughes', 'Miller', 'Novak', 'Dubois', 'Walsh', 'Carter', 'Fischer', 'Reid', 'Kowalski', 'Hart', 'Bell',
@@ -73,6 +73,7 @@ export class Soldier {
     this.inDugout = -1; this.cell = 0; this.smoking = false; this.crawled = false;
     // Orders and combat
     this.slot = -1; this.slotReached = true; this.arrived = true; this.pinned = false; this.pauseT = 0;
+    this.climbT = 0; this.climbFor = -1; this.sunk = 0;
     this.post = null; this.foe = null; this.foeD = 1e9; this.shootT = rand(0.5, 2); this.exposed = false;
   }
 
@@ -176,6 +177,16 @@ export class Soldier {
 
     let sg = this.stanceGoal;
     if (this.path && this.moveMode === 'run' && this.fear > 0.35 && sg < 0.85) sg = 0.85;
+    // Moving along a deep trench, men stoop to keep their heads below the parapet.
+    const dep = w.depth[this.cell];
+    if (dep >= 0.7 && this.path && this.inDugout < 0 && sg < 0.7) sg = 0.7;
+    if (this.climbT > 0) sg = Math.max(sg, 0.9);
+    // How far down in the ground he is, for drawing: deep in a trench unless up on the fire step.
+    let sunkGoal = clamp((dep - 0.25) / 0.75, 0, 1);
+    if (this.posture === 'aim' || this.posture === 'mg') sunkGoal *= 0.45;
+    else if (sg < 0.4 && !this.path) sunkGoal *= 0.7;
+    if (this.climbT > 0) sunkGoal *= 0.5;
+    this.sunk = damp(this.sunk, sunkGoal, 7, dt);
     if (this.duckT > 0) { this.duckT -= dt; sg = Math.max(sg, this.action === 'crew' ? 1.2 : 2); }
     this.stance = damp(this.stance, sg, 6, dt);
 
@@ -326,7 +337,7 @@ export class Soldier {
       this.shootAt(dt, g, 1);
       return;
     }
-    if (this.foe && this.foeD < 32 && random() < dt * 0.16) { this.pauseT = rand(1.1, 1.8); this.shootT = Math.min(this.shootT, 0.9); return; }
+    if (this.foe && this.foeD < RANGE.rifle * 0.9 && random() < dt * 0.16) { this.pauseT = rand(1.1, 1.8); this.shootT = Math.min(this.shootT, 0.9); return; }
     if (this.near(g, this.slot, 1.0)) { this.arrived = true; this.path = null; this.thinkT = 0; return; }
     this.goTo(g, this.slot, 'run', true);
   }
@@ -782,9 +793,21 @@ export class Soldier {
         d = Math.hypot(tx - this.x, ty - this.y);
         last = this.pathI >= this.path.length - 1;
       }
+      // Stepping between trench and open ground means climbing out or dropping in: it takes a moment.
+      const w = g.world;
+      if (this.climbFor !== i && (w.depth[i] >= TRENCH_DEPTH) !== (w.depth[this.cell] >= TRENCH_DEPTH) && w.shelterAt(i) === null) {
+        this.climbFor = i;
+        this.climbT = rand(0.7, 1.1) * (this.downed ? 1.6 : 1) * (this.limpT > 0 ? 1.4 : 1);
+        this.climbIn = w.depth[i] >= TRENCH_DEPTH;
+      }
       if (last && d < CELL * 0.12) this.path = null;
       else if (d > 0.001) {
         let v = sp * stanceF * fat * limp * crawlF;
+        if (this.climbT > 0) {
+          this.climbT -= dt;
+          v *= 0.18;
+          if (this.climbT <= 0 && this.climbIn) g.fx.dust(this.x + dx * 0.1, this.y + dy * 0.1, 2);
+        }
         if (last) v *= clamp(d / (CELL * 0.9), 0.25, 1);
         dx = ((tx - this.x) / d) * v;
         dy = ((ty - this.y) / d) * v;
@@ -807,8 +830,18 @@ export class Soldier {
     const k = 1 - Math.exp(-dt * 7);
     this.vx += (dx - this.vx) * k;
     this.vy += (dy - this.vy) * k;
-    this.x = clamp(this.x + (this.vx + this.kx) * dt, 2, WORLD_W - 2);
-    this.y = clamp(this.y + (this.vy + this.ky) * dt, 2, WORLD_H - 2);
+    const nx = clamp(this.x + (this.vx + this.kx) * dt, 2, WORLD_W - 2);
+    const ny = clamp(this.y + (this.vy + this.ky) * dt, 2, WORLD_H - 2);
+    // Jostling never pops a man out of a trench (or into one): only a path he is following,
+    // or a blast, can take him over the edge.
+    const w = g.world;
+    const inT = w.depth[this.cell] >= TRENCH_DEPTH;
+    const ok = (x, y) => (w.depth[w.cellOf(x, y)] >= TRENCH_DEPTH) === inT;
+    const free = !!this.path || Math.hypot(this.kx, this.ky) > 40;
+    if (free || ok(nx, ny)) { this.x = nx; this.y = ny; }
+    else if (ok(nx, this.y)) { this.x = nx; this.vy = 0; }
+    else if (ok(this.x, ny)) { this.y = ny; this.vx = 0; }
+    else { this.vx = 0; this.vy = 0; }
     this.kx = damp(this.kx, 0, 6, dt);
     this.ky = damp(this.ky, 0, 6, dt);
     const spd = Math.hypot(this.vx, this.vy);

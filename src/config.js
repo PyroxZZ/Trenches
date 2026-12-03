@@ -23,7 +23,10 @@ export const START_SQUADS = 2;
 export const MAX_SQUADS = 4;
 export const REINFORCE_EVERY = 3; // turns
 
-export const RANGE = { rifle: 48, mg: 80, mortar: 100 }; // in cells
+export const RANGE = { rifle: 26, mg: 40, mortar: 70 }; // in cells
+
+// Cells at least this deep count as trench: walking between trench and open ground means climbing.
+export const TRENCH_DEPTH = 0.55;
 
 export const STRUCT = {
   dugout: { w: 4, h: 3, depth: 1.35 },
