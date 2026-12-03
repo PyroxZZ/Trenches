@@ -77,7 +77,8 @@ export class AIPlayer {
     // Field guns well behind the line: one early, a second later on.
     const gunCount = w.structs.filter((p) => p.team === team && p.type === 'gun').length;
     if ((g.turn >= 2 && gunCount < 1) || (g.turn >= 6 && gunCount < 2)) {
-      cmd({ t: 'build', kind: 'gun', cx: fx - d * (28 + gunCount * 4), cy: Math.round(GH * (gunCount ? 0.68 : 0.32)) });
+      const [bx] = g.bunkerPos(team);
+      cmd({ t: 'build', kind: 'gun', cx: Math.round(bx + (fx - bx) * 0.45) - d * gunCount * 3, cy: Math.round(GH * (gunCount ? 0.68 : 0.32)) });
     }
 
     // --- Where is the player? Men in no man's land are an attack coming in.

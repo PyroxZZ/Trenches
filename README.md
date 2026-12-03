@@ -55,6 +55,8 @@ Command tools:
 - **Utility AI:** every soldier scores dig, rest, idle, take cover, help the wounded and panic
   a few times a second. The scores depend on his traits (bravery, diligence, steadiness) and
   needs (fear, fatigue).
+- **Merging:** at the end of each day, a section down to one or two men joins the nearest other
+  section, so the section cap doesn't fill up with scraps and reinforcements keep coming.
 - **Sergeants:** each section of 9 has an NCO who gives orders, calms his men, and calls cover and
   all-clear. If he falls, the bravest man takes over after a few seconds.
 - **Signs of life:** head glances, chatting in pairs, smoking, checking rifles, sitting down when
@@ -84,6 +86,7 @@ URL parameters for quick testing:
 - `?demo=attack` also orders 1st Section to attack behind a barrage.
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
+- `?map=large` uses the full-size 240×120 field (the default is a smaller 140×80 test map).
 - `?seed=7` fixes the random seed so a battle replays the same way.
 - `?debug` prints a summary of both sides, structures, sections and the command log.
 - `?zoom=4` sets the camera zoom.

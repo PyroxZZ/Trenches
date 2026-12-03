@@ -242,14 +242,15 @@ export class World {
 
   generate() {
     const a = GW * NML_START, b = GW * NML_END;
+    const k = (GW * GH) / (240 * 120); // fewer features on a smaller map
     // Old shell holes in no man's land, a few scattered behind each line.
-    for (let i = 0; i < 90; i++) this.makeCrater(rand(a - 4, b + 4), rand(3, GH - 3), rand(1.2, 2.8), rand(0.5, 1));
-    for (let i = 0; i < 14; i++) this.makeCrater(rand(6, GW - 6), rand(4, GH - 4), rand(1, 1.8), rand(0.3, 0.6));
+    for (let i = 0; i < 90 * k; i++) this.makeCrater(rand(a - 4, b + 4), rand(3, GH - 3), rand(1.2, 2.8), rand(0.5, 1));
+    for (let i = 0; i < 14 * k; i++) this.makeCrater(rand(6, GW - 6), rand(4, GH - 4), rand(1, 1.8), rand(0.3, 0.6));
     // Shattered stumps out front, living bushes and trees in the rear areas.
-    for (let i = 0; i < 18; i++) this.trees.push({ type: 'stump', x: rand(a, b) * CELL, y: rand(4, GH - 4) * CELL, r: rand(2, 3.5) });
-    for (let i = 0; i < 36; i++) {
+    for (let i = 0; i < 18 * k; i++) this.trees.push({ type: 'stump', x: rand(a, b) * CELL, y: rand(4, GH - 4) * CELL, r: rand(2, 3.5) });
+    for (let i = 0; i < 36 * k; i++) {
       const left = i % 2 === 0;
-      const x = left ? rand(2, a - 18) : rand(b + 18, GW - 2);
+      const x = left ? rand(2, a - 12) : rand(b + 12, GW - 2);
       this.trees.push({ type: 'bush', x: x * CELL, y: rand(3, GH - 3) * CELL, r: rand(5, 11) });
     }
     for (let i = 0; i < 8; i++) {

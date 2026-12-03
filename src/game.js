@@ -310,6 +310,7 @@ export class Game {
       const men = sq.members.filter((m) => m.alive && !m.downed && !m.post);
       if (!men.length || men.every((m) => (sq.order.kind === 'attack' ? m.arrived : m.slotReached))) sq.order = null;
     }
+    this.mergeSquads();
     for (const team of [0, 1]) {
       if ((this.turn - 1) % REINFORCE_EVERY === 0) this.reinforce(team);
     }
@@ -338,6 +339,40 @@ export class Game {
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
+  }
+
+  // A section down to one or two men joins the nearest other section, so it doesn't sit as a
+  // useless scrap and new sections can still come up (the cap counts sections, not men).
+  mergeSquads() {
+    for (const sq of this.squads) {
+      const free = sq.members.filter((m) => m.alive && !m.downed && !m.post);
+      if (!free.length || free.length >= 3) continue;
+      const c = this.squadCentre(sq);
+      let best = null, bd = 1e9;
+      for (const o of this.squads) {
+        if (o === sq || o.team !== sq.team) continue;
+        const oc = this.squadCentre(o);
+        if (!oc) continue;
+        const d = Math.hypot(oc.x - c.x, oc.y - c.y);
+        if (d < bd) { bd = d; best = o; }
+      }
+      if (!best) continue;
+      const moving = sq.members.filter((m) => m.alive);
+      for (const m of moving) {
+        m.squad = best;
+        if (m.isNCO && best.nco && best.nco.alive && !best.nco.downed) m.isNCO = false;
+        best.members.push(m);
+      }
+      sq.members = sq.members.filter((m) => !m.alive);
+      sq.order = null;
+      if (!best.nco || !best.nco.alive) best.nco = moving.find((m) => m.isNCO) || best.nco;
+      // Everyone takes up position with the new section.
+      const o = best.order, bc = this.squadCentre(best);
+      if (o) this.assignSlots(best, o.x, o.y, o.kind);
+      else if (bc) this.assignSlots(best, bc.x, bc.y, 'hold');
+      if (best.nco && best.nco.alive) best.nco.say(this, `${sq.name}, fall in with us!`, true);
+      if (sq.team === this.team) this.ui.toast(`${sq.name} (${free.length} left) joined ${best.name}`);
+    }
   }
 
   // Test hook: play whole turns instantly.
@@ -1462,7 +1497,7 @@ export class Game {
     this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 14, cy: 62 });
     if (mode === 'attack') {
       // A ready gun so the demo attack has its barrage.
-      const gun = this.world.placeStruct('gun', 0, fx - 30, 40, true);
+      const gun = this.world.placeStruct('gun', 0, fx - 18, 22, true);
       const crew = this.soldiers.filter((s) => s.team === 0).slice(7, 9);
       for (const m of crew) { m.post = gun; gun.crew.push(m); const [x, y] = this.world.center(this.postCell(gun, gun.crew.length - 1)); m.x = x; m.y = y; }
     }
