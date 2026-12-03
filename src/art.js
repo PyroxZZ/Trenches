@@ -54,9 +54,11 @@ export function sandbag(ctx, x, y, w, h, rot, tone) {
 }
 
 const S = 6;  // pixels per world unit in the cached art
-const M = 7;  // margin around the footprint, world units
+const M = 5;  // margin around the footprint, world units
 
-// side: which edge the entrance is on ('n','s','e','w'). dmg: 0 intact, 1 damaged, 2 badly damaged.
+// Simple dugout: a plank roof sunk into a low earth bank, one row of sandbags on the enemy (north)
+// side matching the trench parapet, and a dark doorway with a timber lintel on the entrance side.
+// side: entrance edge ('n','s','e','w'). dmg: 0 intact, 1 damaged, 2 badly damaged.
 export function renderDugout(d, side, dmg) {
   const W = d.w * CELL, H = d.h * CELL;
   const c = document.createElement('canvas');
@@ -65,151 +67,77 @@ export function renderDugout(d, side, dmg) {
   const ctx = c.getContext('2d');
   const r = rng(d.id * 7919 + 13);
   ctx.setTransform(S, 0, 0, S, M * S, M * S);
-  ctx.lineCap = 'round';
 
-  // Earth mound piled over the roof, with a soft shadow.
+  // Earth bank: same browns as the trench lips and spoil, soft edges so it sits in the ground.
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.4)';
-  ctx.shadowBlur = 3 * S;
-  ctx.shadowOffsetX = 1.2 * S;
-  ctx.shadowOffsetY = 1.8 * S;
-  rrPath(ctx, -4, -4, W + 8, H + 8, 7);
-  const g = ctx.createRadialGradient(W * 0.4, H * 0.35, 2, W / 2, H / 2, W * 0.75);
-  g.addColorStop(0, '#8a7150');
-  g.addColorStop(1, '#5d4a33');
-  ctx.fillStyle = g;
+  ctx.shadowColor = 'rgba(0,0,0,0.25)';
+  ctx.shadowBlur = 2 * S;
+  ctx.shadowOffsetX = 0.6 * S;
+  ctx.shadowOffsetY = 1 * S;
+  rrPath(ctx, -2.2, -2.2, W + 4.4, H + 4.4, 4.5);
+  ctx.fillStyle = '#7a6345';
   ctx.fill();
   ctx.restore();
-  for (let i = 0; i < 140; i++) {
-    const a = r() * 6.2832, rad = r();
-    const x = W / 2 + Math.cos(a) * (W / 2 + 3) * rad, y = H / 2 + Math.sin(a) * (H / 2 + 3) * rad;
-    ctx.fillStyle = r() < 0.5 ? 'rgba(40,28,16,0.25)' : 'rgba(190,165,120,0.18)';
-    ctx.fillRect(x, y, 0.5 + r() * 0.7, 0.5 + r() * 0.7);
+  rrPath(ctx, -2.2, -2.2, W + 4.4, H + 4.4, 4.5);
+  ctx.strokeStyle = 'rgba(150,126,92,0.6)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Plank roof.
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(0.9, 1.2, W - 1.2, H - 1.2);
+  ctx.fillStyle = '#5e4a33';
+  ctx.fillRect(0.5, 0.5, W - 1, H - 1);
+  for (let y = 1, k = 0; y < H - 1; y += 2.6, k++) {
+    ctx.fillStyle = k % 2 ? '#56432d' : '#6a5337';
+    ctx.fillRect(1, y, W - 2, Math.min(2.2, H - 1 - y));
+    ctx.fillStyle = 'rgba(255,235,190,0.07)';
+    ctx.fillRect(1, y, W - 2, 0.4);
   }
 
-  // Everything else is drawn in a frame rotated so the entrance is at the bottom.
-  const rot = { s: 0, n: Math.PI, e: -Math.PI / 2, w: Math.PI / 2 }[side] || 0;
-  const vertical = side === 'e' || side === 'w';
-  const LW = vertical ? H : W, LH = vertical ? W : H;
-  ctx.save();
-  ctx.translate(W / 2, H / 2);
-  ctx.rotate(rot);
-  ctx.translate(-LW / 2, -LH / 2);
-
-  // Corrugated iron roof sheets.
-  const sheets = [[3.2, 3.6, LW / 2 - 3.4, LH - 9.5, -0.03], [LW / 2 + 0.2, 3.2, LW / 2 - 3.4, LH - 9, 0.04]];
-  for (const [sx, sy, sw, sh, sr] of sheets) {
-    ctx.save();
-    ctx.translate(sx + sw / 2, sy + sh / 2);
-    ctx.rotate(sr);
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.fillRect(-sw / 2 + 0.4, -sh / 2 + 0.6, sw, sh);
-    ctx.fillStyle = '#6e6a5f';
-    ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
-    for (let x = -sw / 2; x < sw / 2; x += 1.1) {
-      ctx.fillStyle = 'rgba(255,250,230,0.13)';
-      ctx.fillRect(x, -sh / 2, 0.45, sh);
-      ctx.fillStyle = 'rgba(0,0,0,0.18)';
-      ctx.fillRect(x + 0.55, -sh / 2, 0.35, sh);
-    }
-    for (let k = 0; k < 4; k++) {
-      ctx.fillStyle = `rgba(${120 + r() * 30 | 0},${60 + r() * 20 | 0},30,${0.25 + r() * 0.2})`;
-      ctx.beginPath();
-      ctx.ellipse((r() - 0.5) * sw * 0.8, (r() - 0.5) * sh * 0.8, 1 + r() * 2.2, 0.8 + r() * 1.6, r() * 3, 0, 6.2832);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-  // Earth spilling over the sheet edges.
-  for (let i = 0; i < 9; i++) {
-    ctx.fillStyle = r() < 0.5 ? '#6f5a3e' : '#7c6646';
+  // Damage: cracks, then a broken patch.
+  if (dmg >= 1) {
+    ctx.strokeStyle = 'rgba(20,14,8,0.75)';
+    ctx.lineWidth = 0.45;
     ctx.beginPath();
-    ctx.ellipse(3 + r() * (LW - 6), r() < 0.5 ? 3.5 + r() * 1.5 : LH - 7 - r() * 1.5, 1.5 + r() * 2.5, 0.9 + r() * 1.2, r() * 3, 0, 6.2832);
-    ctx.fill();
+    ctx.moveTo(W * 0.3, 2); ctx.lineTo(W * 0.42, H * 0.5); ctx.lineTo(W * 0.34, H - 3);
+    ctx.moveTo(W * 0.42, H * 0.5); ctx.lineTo(W * 0.55, H * 0.58);
+    ctx.stroke();
   }
-  if (dmg >= 1) {
-    // A torn hole in the roof.
-    const hx = LW * (0.3 + r() * 0.4), hy = LH * (0.3 + r() * 0.3);
-    ctx.fillStyle = '#1c140d';
-    ctx.beginPath(); ctx.ellipse(hx, hy, 2.2 + dmg * 1.3, 1.6 + dmg, r() * 3, 0, 6.2832); ctx.fill();
-    ctx.strokeStyle = '#8c877a';
-    ctx.lineWidth = 0.35;
-    for (let k = 0; k < 6; k++) {
-      const a = r() * 6.2832;
-      ctx.beginPath();
-      ctx.moveTo(hx + Math.cos(a) * 2, hy + Math.sin(a) * 1.6);
-      ctx.lineTo(hx + Math.cos(a) * (3.5 + dmg), hy + Math.sin(a) * (2.6 + dmg));
-      ctx.stroke();
-    }
+  if (dmg >= 2) {
+    ctx.fillStyle = '#1e160f';
+    ctx.beginPath(); ctx.ellipse(W * 0.62, H * 0.45, 3.2, 2.2, 0.3, 0, 6.2832); ctx.fill();
   }
 
-  // Stovepipe.
-  const px = LW * 0.74, py = LH * 0.3;
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath(); ctx.arc(px + 0.6, py + 0.8, 1.3, 0, 6.2832); ctx.fill();
-  ctx.fillStyle = '#4a4740';
-  ctx.beginPath(); ctx.arc(px, py, 1.3, 0, 6.2832); ctx.fill();
-  ctx.fillStyle = '#121010';
-  ctx.beginPath(); ctx.arc(px, py, 0.75, 0, 6.2832); ctx.fill();
-
-  // Entrance: a stairwell cut down into the dugout, framed in timber.
-  const ew = 7, eh = 7.5, ex = LW / 2 - ew / 2, ey = LH - eh;
-  const sg = ctx.createLinearGradient(0, LH, 0, ey);
-  sg.addColorStop(0, '#3e2e1f');
-  sg.addColorStop(1, '#0c0806');
-  ctx.fillStyle = sg;
-  ctx.fillRect(ex, ey, ew, eh + 1);
-  for (let k = 1; k < 5; k++) {
-    ctx.fillStyle = `rgba(150,115,75,${0.32 - k * 0.05})`;
-    ctx.fillRect(ex + 0.4, LH - k * 1.5, ew - 0.8, 0.45);
-  }
-  ctx.fillStyle = '#5b4229';
-  ctx.fillRect(ex - 1.1, ey - 0.4, 1.3, eh + 1);
-  ctx.fillRect(ex + ew - 0.2, ey - 0.4, 1.3, eh + 1);
+  // Doorway with a timber lintel.
+  const dw = 6, dd = 3;
+  const door = {
+    s: [W / 2 - dw / 2, H - dd, dw, dd], n: [W / 2 - dw / 2, 0, dw, dd],
+    e: [W - dd, H / 2 - dw / 2, dd, dw], w: [0, H / 2 - dw / 2, dd, dw],
+  }[side];
+  ctx.fillStyle = '#1e160f';
+  ctx.fillRect(door[0], door[1], door[2], door[3]);
   ctx.fillStyle = '#6e5232';
-  ctx.fillRect(ex - 1.6, ey - 1.4, ew + 3.2, 1.7);
-  ctx.fillStyle = 'rgba(255,230,180,0.18)';
-  ctx.fillRect(ex - 1.6, ey - 1.4, ew + 3.2, 0.5);
-  ctx.strokeStyle = 'rgba(40,26,14,0.5)';
-  ctx.lineWidth = 0.2;
-  ctx.beginPath(); ctx.moveTo(ex - 1, ey - 0.6); ctx.lineTo(ex + ew + 1, ey - 0.5); ctx.stroke();
+  if (side === 's') ctx.fillRect(door[0] - 1, door[1] - 0.8, dw + 2, 1.1);
+  else if (side === 'n') ctx.fillRect(door[0] - 1, door[1] + dd - 0.3, dw + 2, 1.1);
+  else if (side === 'e') ctx.fillRect(door[0] - 0.8, door[1] - 1, 1.1, dw + 2);
+  else ctx.fillRect(door[0] + dd - 0.3, door[1] - 1, 1.1, dw + 2);
 
-  // Sandbag walls round the edge, doubled on the back wall. Gap left for the entrance.
-  const bw = 4.2, bh = 2.3;
-  const tone = () => BAG_TONES[(r() * BAG_TONES.length) | 0];
-  const jit = () => (r() - 0.5) * 0.5;
-  for (let row = 0; row < 2; row++) {
-    const y = row === 0 ? 0.8 : -1.4;
-    for (let x = row ? 1.3 : -0.8; x < LW + 1; x += bw + 0.05) sandbag(ctx, x + jit(), y + jit(), bw, bh, jit() * 0.3, tone());
+  // One row of sandbags along the enemy-facing edge, like the trench parapet.
+  for (let x = 2; x < W - 0.5; x += 4) {
+    if (side === 'n' && x > W / 2 - dw / 2 - 2 && x < W / 2 + dw / 2 + 2) continue;
+    const t = r();
+    sandbag(ctx, x + (t - 0.5) * 0.6, -0.4 + (r() - 0.5) * 0.5, 3.9, 2.1, (t - 0.5) * 0.25, BAG_TONES[(t * BAG_TONES.length) | 0]);
   }
-  for (let y = 3.5; y < LH - 1; y += bw + 0.05) {
-    sandbag(ctx, 0.5 + jit(), y + jit(), bw, bh, Math.PI / 2 + jit() * 0.3, tone());
-    sandbag(ctx, LW - 0.5 + jit(), y + jit(), bw, bh, Math.PI / 2 + jit() * 0.3, tone());
-  }
-  for (let x = 1.5; x < LW; x += bw + 0.05) {
-    if (x > ex - 2.5 && x < ex + ew + 2.5) continue;
-    sandbag(ctx, x + jit(), LH - 0.6 + jit(), bw, bh, jit() * 0.3, tone());
-  }
-  // A few bags weighing the iron down.
-  for (let k = 0; k < 3; k++) sandbag(ctx, 6 + r() * (LW - 12), 6 + r() * (LH - 16), bw, bh, (r() - 0.5) * 1.2, tone());
-  if (dmg >= 1) {
-    // Knocked-off bags scattered outside.
-    for (let k = 0; k < 2 + dmg * 2; k++) sandbag(ctx, -3 + r() * (LW + 6), -3 + r() * 3, bw, bh, r() * 3, tone());
-  }
-  ctx.restore();
+  if (dmg >= 2) sandbag(ctx, W * 0.7, H + 1.5, 3.9, 2.1, 1.1, BAG_TONES[1]);
+
   return { canvas: c, ox: -M, oy: -M, w: W + M * 2, h: H + M * 2 };
 }
 
-// Where the stovepipe and entrance end up in world space, for smoke and lantern light.
+// World positions of the doorway (lantern light) and the stove vent (smoke).
 export function dugoutPoints(d, side) {
   const W = d.w * CELL, H = d.h * CELL;
   const x = d.x0 * CELL, y = d.y0 * CELL;
-  const vertical = side === 'e' || side === 'w';
-  const LW = vertical ? H : W, LH = vertical ? W : H;
-  const rot = { s: 0, n: Math.PI, e: -Math.PI / 2, w: Math.PI / 2 }[side] || 0;
-  const tf = (lx, ly) => {
-    const ux = lx - LW / 2, uy = ly - LH / 2;
-    return [x + W / 2 + ux * Math.cos(rot) - uy * Math.sin(rot), y + H / 2 + ux * Math.sin(rot) + uy * Math.cos(rot)];
-  };
-  return { pipe: tf(LW * 0.74, LH * 0.3), door: tf(LW / 2, LH - 3.5) };
+  const door = { s: [W / 2, H - 1.5], n: [W / 2, 1.5], e: [W - 1.5, H / 2], w: [1.5, H / 2] }[side];
+  return { door: [x + door[0], y + door[1]], pipe: [x + W * 0.75, y + H * 0.35] };
 }
