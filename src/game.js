@@ -117,9 +117,8 @@ export class Game {
   }
 
   canBuildAt(team, x) { return team === 0 ? x < GW * BUILD_LIMIT : x >= GW * BUILD_LIMIT; }
-  // Trenches and wire may be pushed right across no man's land (saps toward the enemy), but not
-  // into the enemy's own ground behind it.
-  canDigAt(team, x) { return team === 0 ? x < Math.ceil(GW * NML_END) : x >= Math.floor(GW * NML_START); }
+  // Trenches and wire can be dug anywhere on the map.
+  canDigAt() { return true; }
 
   resize() {
     // Use the canvas's real on-screen size. On iPad home-screen apps 100vh and innerHeight can differ,

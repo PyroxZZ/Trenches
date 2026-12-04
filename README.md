@@ -69,8 +69,8 @@ Command tools:
   objective, go over during the last rounds, and the guns stop as the infantry closes in.
 - **Dug in:** posts, dugouts and ammo stores joined to a trench take about a third of the damage,
   and an MG traverses faster. At night, works that aren't joined show "NOT DUG IN".
-- **Saps:** trenches, shallow trenches and wire can be dug right across no man's land, up to the
-  enemy's edge of it, to creep a line forward. Posts, dugouts and guns still go in your own half.
+- **Dig anywhere:** trenches, shallow trenches and wire can be planned anywhere on the map, even
+  across no man's land or behind the enemy line. Posts, dugouts and guns still go in your own half.
 - **Barbed wire** (Wire tool): draw a belt; men put it up like digging. Anyone crossing it is slowed
   to a crawl, and pathfinding goes round it. Shells cut it, and the owners repair it. Leave gaps.
 - **Observation post** (Observe): one spotter. Within 30 squares of it your mortars reach 40%
