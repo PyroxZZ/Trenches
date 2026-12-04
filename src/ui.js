@@ -28,8 +28,8 @@ export class UI {
     if (localStorage.getItem('tw-lefty') === '1') document.body.classList.add('lefty');
 
     const hint = $('hint');
-    if (localStorage.getItem('tw-hint3') === '1') hint.hidden = true;
-    $('hint-ok').addEventListener('click', () => { hint.hidden = true; localStorage.setItem('tw-hint3', '1'); });
+    if (localStorage.getItem('tw-hint4') === '1') hint.hidden = true;
+    $('hint-ok').addEventListener('click', () => { hint.hidden = true; localStorage.setItem('tw-hint4', '1'); });
 
     // iOS only starts audio inside a user gesture.
     for (const ev of ['pointerdown', 'pointerup', 'touchend']) document.addEventListener(ev, () => g.audio.unlock(), true);
@@ -72,7 +72,6 @@ export class UI {
     this.endBtn.style.setProperty('--p', plan ? 0 : 1 - Math.max(0, g.turnT) / TURN_TIME);
     this.$('btn-pause').disabled = plan;
     this.$('btn-speed').disabled = plan;
-    this.$('tool-barrage-n').textContent = g.gunsReady(team).length;
 
     const mine = g.soldiers.filter((s) => s.team === team);
     const theirs = g.soldiers.filter((s) => s.team !== team);

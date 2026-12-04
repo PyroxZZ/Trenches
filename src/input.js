@@ -6,7 +6,7 @@
 // - Pencil hover (newer iPads) shows where the trench would go.
 
 const STRING_PX = 14; // stabilizer string length in screen pixels
-const PLACE = new Set(['dugout', 'mg', 'mortar', 'gun', 'obs', 'ammo']); // tools that place a structure
+const PLACE = new Set(['dugout', 'mg', 'ammo']); // tools that place a structure
 
 export class Input {
   constructor(game, canvas) {

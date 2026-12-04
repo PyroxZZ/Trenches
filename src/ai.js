@@ -1,5 +1,5 @@
 // The computer opponent. At nightfall it looks at the field and issues the same commands a
-// player can (dig, build, order sections, fire missions, barrages), so a human can take its
+// player can (dig, build, order sections), so a human can take its
 // seat later without any change to the game.
 import { CELL, GW, GH, DEPTH, RANGE, NML_START, NML_END, fwdX } from './config.js';
 import { random, rand, pick } from './util.js';
@@ -8,7 +8,7 @@ export class AIPlayer {
   constructor(team) {
     this.team = team;
     this.attackSquad = -1;
-    this.built = { mg: 0, mortar: 0, dugout: 0 };
+    this.built = { mg: 0, dugout: 0 };
   }
 
   plan(g) {
@@ -34,7 +34,7 @@ export class AIPlayer {
 
     // --- Engineering. The field starts empty: first a fire trench across the middle of the front
     // with the men sent up to dig it, then the rest of the line and a communication trench back
-    // to the supply bunker, then guns and dugouts.
+    // to the supply bunker, then MG posts and dugouts.
     if (g.turn === 1) {
       cmd({ t: 'dig', pts: zig(fx, Math.round(GH * 0.22), Math.round(GH * 0.78)), r: 1.05, depth: DEPTH.trench });
       mine.forEach((sq, k) => cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx - d * 3) * CELL, y: GH * (k % 2 ? 0.64 : 0.36) * CELL }));
@@ -58,13 +58,6 @@ export class AIPlayer {
         cmd({ t: 'dig', pts: [{ x: (cx - d * 1) * CELL, y: cy * CELL }, { x: (fx - d * 3) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
       }
     }
-    if (g.turn >= 2 && posts('mortar').length < 1 + (g.turn > 4 ? 1 : 0)) {
-      const cy = Math.round(GH * rand(0.35, 0.65));
-      const cx = fx - d * Math.min(14, Math.round(GW * 0.1));
-      if (cmd({ t: 'build', kind: 'mortar', cx, cy })) {
-        cmd({ t: 'dig', pts: [{ x: (cx + d * 1) * CELL, y: cy * CELL }, { x: (cx + d * 6) * CELL, y: (cy + 3) * CELL }, { x: (fx - d * 2) * CELL, y: (cy + 1) * CELL }], r: 0.8, depth: DEPTH.trench });
-      }
-    }
     if (g.turn === 4 || g.turn === 7) {
       // A support line behind the front, zigzagged.
       const x = fx - d * 9;
@@ -74,38 +67,13 @@ export class AIPlayer {
       if (pts.length > 1) cmd({ t: 'dig', pts, r: 0.9, depth: DEPTH.trench });
     }
     if (g.turn === 3) cmd({ t: 'build', kind: 'dugout', cx: fx - d * 7, cy: Math.round(GH * 0.5) });
-    // Field guns well behind the line: one early, a second later on.
-    const gunCount = w.structs.filter((p) => p.team === team && p.type === 'gun').length;
-    if ((g.turn >= 2 && gunCount < 1) || (g.turn >= 6 && gunCount < 2)) {
-      const [bx] = g.bunkerPos(team);
-      const cx0 = Math.round(bx + (fx - bx) * 0.45) - d * gunCount * 3, cy0 = Math.round(GH * (gunCount ? 0.68 : 0.32));
-      // Try nearby spots until one is clear of other works.
-      for (const [ox, oy] of [[0, 0], [-d * 3, 0], [0, -4], [0, 4], [-d * 3, -4], [-d * 3, 4], [d * 2, 0]]) {
-        if (cmd({ t: 'build', kind: 'gun', cx: cx0 + ox, cy: cy0 + oy })) {
-          // A trench forward to the line, so the pit is dug in and the crew can come and go.
-          const gx = cx0 + ox, gy = cy0 + oy;
-          cmd({ t: 'dig', pts: [{ x: (gx + d * 2) * CELL, y: gy * CELL }, { x: (fx - d * 2) * CELL, y: (gy + 2) * CELL }], w: 1, depth: DEPTH.trench });
+    // An ammunition store behind the middle of the line feeds the MG posts.
+    if (g.turn >= 4 && !posts('ammo').length && posts('mg').length) {
+      for (const dy of [0, -4, 4, -8, 8]) {
+        if (cmd({ t: 'build', kind: 'ammo', cx: fx - d * 6, cy: Math.round(GH * 0.5) + dy })) {
+          cmd({ t: 'dig', pts: [{ x: (fx - d * 4) * CELL, y: (Math.round(GH * 0.5) + dy) * CELL }, { x: (fx - d * 1) * CELL, y: (Math.round(GH * 0.5) + dy) * CELL }], w: 1, depth: DEPTH.trench });
           break;
         }
-      }
-    }
-
-    // An observation post just behind the front, and an ammunition store between the guns.
-    if (g.turn >= 3 && !posts('obs').length) {
-      const oy = Math.round(GH * rand(0.4, 0.6));
-      for (const dy of [0, -4, 4, -8, 8]) {
-        const ox = fx - d * 4;
-        if (cmd({ t: 'build', kind: 'obs', cx: ox, cy: oy + dy })) {
-          cmd({ t: 'dig', pts: [{ x: (ox + d * 1) * CELL, y: (oy + dy) * CELL }, { x: (fx - d * 1) * CELL, y: (oy + dy) * CELL }], w: 1, depth: DEPTH.trench });
-          break;
-        }
-      }
-    }
-    if (g.turn >= 4 && !posts('ammo').length && posts('gun').length) {
-      const [bx] = g.bunkerPos(team);
-      const ax = Math.round(bx + (fx - bx) * 0.45);
-      for (const dy of [0, -4, 4, -8, 8]) {
-        if (cmd({ t: 'build', kind: 'ammo', cx: ax, cy: Math.round(GH * 0.5) + dy })) break;
       }
     }
     // Barbed wire out in front of the fire trench, in belts with gaps left for patrols and attacks.
@@ -126,23 +94,7 @@ export class AIPlayer {
       return cx > GW * NML_START && cx < GW * NML_END;
     });
 
-    // --- Fire support. Mortars hit whatever is most dangerous in range.
-    const mortars = posts('mortar').filter((p) => p.complete);
-    if (mortars.length) {
-      const [mx, my] = g.postCenter(mortars[0]);
-      const inRange = (x, y) => Math.hypot(x - mx, y - my) / CELL < RANGE.mortar;
-      const theirMG = w.structs.filter((p) => p.team !== team && p.type === 'mg' && p.complete && inRange(...g.postCenter(p)));
-      let target = null;
-      if (inNML.length) target = cluster(inNML);
-      else if (theirMG.length) { const [x, y] = g.postCenter(pick(theirMG)); target = { x, y }; }
-      else {
-        const near = enemies.filter((s) => inRange(s.x, s.y) && s.inDugout < 0);
-        if (near.length) target = cluster(near);
-      }
-      if (target) cmd({ t: 'fire', x: target.x, y: target.y });
-    }
-
-    // --- Attack when stronger, softening the objective up with the guns first.
+    // --- Attack when stronger.
     const att = g.squads[this.attackSquad];
     if (att && att.team === team && att.order && att.order.kind === 'attack') {
       // Attack under way. If it has bled out, pull the survivors back.
@@ -166,7 +118,6 @@ export class AIPlayer {
         for (const sq of wave) cmd({ t: 'order', squad: sq.id, kind: 'attack', x: (efx + 0.5) * CELL, y: bestY * CELL });
         const sq = wave[0];
         this.attackSquad = sq.id;
-        if (g.gunsReady(team).length) cmd({ t: 'barrage', x: (efx + 0.5) * CELL, y: bestY * CELL });
       }
     }
 
@@ -178,7 +129,6 @@ export class AIPlayer {
         const sc = g.squadCentre(sq);
         if (Math.abs(sc.x / CELL - fx) > 8) cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx + 0.5) * CELL, y: c.y });
       }
-      if (g.gunsReady(team).length > 0 && !g.barrages.some((b) => b.team === team)) cmd({ t: 'barrage', x: c.x, y: c.y });
     } else {
       // Reinforcements and stragglers far from the front go up to it, spread along its length.
       const holders = mine.filter((sq) => sq.id !== this.attackSquad && able(sq).length);
@@ -190,12 +140,6 @@ export class AIPlayer {
           cmd({ t: 'order', squad: sq.id, kind: 'move', x: (fx + 0.5) * CELL, y: want * CELL });
         }
       });
-    }
-
-    // Barrage the player's busiest spot if there is one to spare and nothing better to do with it.
-    if (g.gunsReady(team).length && !g.barrages.some((b) => b.team === team)) {
-      const front = enemies.filter((s) => Math.abs(s.x / CELL - efx) < 12);
-      if (front.length >= 4 && random() < 0.6) { const c = cluster(front); cmd({ t: 'barrage', x: c.x, y: c.y }); }
     }
   }
 }

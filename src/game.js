@@ -26,7 +26,7 @@ const NAMES = [['1st Section', '2nd Section', '3rd Section', '4th Section', '5th
   ['Enemy 1st', 'Enemy 2nd', 'Enemy 3rd', 'Enemy 4th', 'Enemy 5th', 'Enemy 6th']];
 export const TEAM_COL = ['#a9c8e6', '#e8907c'];
 const ORDER_TOOLS = new Set(['order', 'fire', 'barrage']);
-export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', mortar: 'mortar', gun: 'gun', obs: 'obs', ammo: 'ammo' };
+export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', ammo: 'ammo' };
 
 export class Game {
   constructor(canvas, opts = {}) {
@@ -233,7 +233,7 @@ export class Game {
         for (const i of gridCells(snapPath(c.pts, 1), 1)) if (this.canDigAt(c.team, i % GW)) w.addWire(i, c.team);
         return true;
       case 'build': {
-        if (!this.canBuildAt(c.team, c.cx) || !STRUCT[c.kind] || c.kind === 'hq') return false;
+        if (!this.canBuildAt(c.team, c.cx) || !BUILD_TOOLS[c.kind]) return false;
         return !!w.placeStruct(c.kind, c.team, c.cx, c.cy);
       }
       case 'erase': {
@@ -523,7 +523,8 @@ export class Game {
     const support = mode === 'support';
     const w = this.world;
     for (const team of [0, 1]) {
-      const fx = this.frontX(team), pts = [];
+      // 'close': our line has been sapped forward to within eight squares of theirs.
+      const fx = mode === 'close' && team === 0 ? this.frontX(1) - 8 : this.frontX(team), pts = [];
       for (let y = 4, k = 0; y <= GH - 4; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
       this.issue({ t: 'dig', team, pts, r: 1.05, depth: DEPTH.trench });
       for (const i of [...w.work[team]]) while (w.dig(i, 1) > 0);
@@ -548,13 +549,13 @@ export class Game {
     }
     mine.forEach((sq) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'attack', x: (this.frontX(1) + 0.5) * CELL, y: GH * 0.45 * CELL }));
     if (support) {
-      // Two crewed guns behind the line shell the objective as the men form up.
-      for (const gy of [0.2, 0.8]) {
-        const gun = w.placeStruct('gun', 0, Math.round(GW * 0.22), Math.round(GH * gy), true);
+      // Two crewed MG posts in the front trench give covering fire as the men go over.
+      for (const gy of [0.3, 0.6]) {
+        const mg = w.placeStruct('mg', 0, Math.round(this.frontX(0)) + 2, Math.round(GH * gy), true);
+        if (!mg) continue;
         const men = this.soldiers.filter((s) => s.team === 0 && !s.post).slice(-2);
-        for (const m of men) { m.post = gun; gun.crew.push(m); const [x, y] = w.center(this.postCell(gun, gun.crew.length - 1)); m.x = x; m.y = y; }
+        for (const m of men) { m.post = mg; mg.crew.push(m); const [x, y] = w.center(this.postCell(mg, mg.crew.length - 1)); m.x = x; m.y = y; }
       }
-      this.issue({ t: 'barrage', team: 0, x: (this.frontX(1) + 0.5) * CELL, y: GH * 0.45 * CELL });
     }
     this.ai[1] = null;
     this.cam.x = GW * 0.5 * CELL; this.cam.y = GH * 0.5 * CELL;
@@ -765,7 +766,7 @@ export class Game {
     const e = this.exposure(f);
     // A settled man (full stability) shoots well; one firing on the run or under fire mostly misses.
     const st = 0.22 + 0.78 * s.stab;
-    const p = 0.2 * s.marksman * e * st * (1 - 0.6 * d / RANGE.rifle) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.7 : 1);
+    const p = 0.2 * s.marksman * e * st * (1 - 0.6 * d / RANGE.rifle) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.45 : 1);
     s.stab = Math.max(0, s.stab - 0.35); // the kick and working the bolt
     s.shotAt = this.time;
     const hit = random() < p;
@@ -806,7 +807,9 @@ export class Game {
         if (random() > dt * 0.9) continue;
         a.faceGoal = Math.atan2(b.y - a.y, b.x - a.x);
         b.faceGoal = a.faceGoal + Math.PI;
-        const pa = 0.5 + 0.3 * (a.bravery - b.bravery) - 0.3 * (a.fear - b.fear);
+        // Men coming on with the bayonet have the edge over men caught in their trench.
+        const push = (m) => (m.action === 'advance' || m.action === 'clear' ? 0.15 : 0);
+        const pa = 0.5 + 0.3 * (a.bravery - b.bravery) - 0.3 * (a.fear - b.fear) + push(a) - push(b);
         const loser = random() < pa ? b : a, winner = loser === a ? b : a;
         loser.takeHit(this, rand(0.5, 1.2), winner.x, winner.y, 30);
         this.fx.dust(loser.x, loser.y, 3);
@@ -875,13 +878,18 @@ export class Game {
       p.scanT = 0.6;
       let best = null, bs = 1e9;
       const face = fwd(p.team);
+      // Covering fire: while our men are going over, rake the trench they're heading for even
+      // when nobody shows above the parapet, to keep heads down and spoil the defenders' aim.
+      const objs = this.squads.filter((q) => q.team === p.team && q.order && q.order.kind === 'attack' && q.order.phase === 'charge').map((q) => q.order);
+      p.covering = objs.length > 0;
       for (const f of this.live[1 - p.team]) {
         const d = Math.hypot(f.x - cx, f.y - cy) / CELL;
         if (d > RANGE.mg) continue;
         if (Math.abs(angDiff(face, Math.atan2(f.y - cy, f.x - cx))) > 1.25) continue;
         const e = this.exposure(f);
-        if (e < 0.06) continue;
-        const s = d / (0.2 + e);
+        const nearObj = objs.some((o) => Math.hypot(f.x - o.x, (f.y - (o.cy + 0.5) * CELL)) / CELL < 14);
+        if (e < 0.06 && !nearObj) continue;
+        const s = d / (0.2 + e) * (nearObj ? 0.5 : 1);
         if (s < bs) { bs = s; best = f; }
       }
       p.target = best;
@@ -918,7 +926,7 @@ export class Game {
     for (const o of this.live[1 - p.team]) {
       const dd = Math.hypot(o.x - ix, o.y - iy) / CELL;
       if (dd > 3) continue;
-      o.suppress(this, 0.05 * (1 - dd / 3), cx, cy);
+      o.suppress(this, (p.covering ? 0.08 : 0.05) * (1 - dd / 3), cx, cy);
       if (dd < 0.9 && random() < 0.16 * this.exposure(o) * (1 - 0.5 * d / RANGE.mg)) o.takeHit(this, rand(0.4, 1.1), cx, cy, 12);
     }
     if (random() < 0.5) this.fx.kick(ix, iy);
@@ -1835,20 +1843,13 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
-    if (mode === 'assault' || mode === 'support' || mode === 'sap') return this.runAssault(mode);
+    if (mode === 'assault' || mode === 'support' || mode === 'sap' || mode === 'close') return this.runAssault(mode);
     // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);
     const pts = [];
     for (let y = Math.round(GH * 0.2), k = 0; y <= GH * 0.8; y += 7, k++) pts.push({ x: (fx + (k % 2 ? -2.5 : 2.5)) * CELL, y: y * CELL });
     this.issue({ t: 'dig', team: 0, pts, r: 1.05, depth: DEPTH.trench });
     this.issue({ t: 'build', team: 0, kind: 'mg', cx: fx + 1, cy: Math.round(GH * 0.45) });
-    this.issue({ t: 'build', team: 0, kind: 'mortar', cx: fx - 10, cy: Math.round(GH * 0.65) });
-    if (mode === 'attack') {
-      // A ready gun so the demo attack has its barrage.
-      const gun = this.world.placeStruct('gun', 0, fx - 12, Math.round(GH * 0.25), true);
-      const crew = this.soldiers.filter((s) => s.team === 0).slice(7, 9);
-      for (const m of crew) { m.post = gun; gun.crew.push(m); const [x, y] = this.world.center(this.postCell(gun, gun.crew.length - 1)); m.x = x; m.y = y; }
-    }
     this.issue({ t: 'dig', team: 0, pts: [{ x: (fx - 8) * CELL, y: GH * 0.65 * CELL }, { x: (fx - 2) * CELL, y: GH * 0.62 * CELL }], r: 0.9, depth: DEPTH.trench });
     const mine = this.squads.filter((s) => s.team === 0);
     mine.forEach((sq, k) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'move', x: (fx - 2) * CELL, y: GH * (k ? 0.64 : 0.36) * CELL }));
@@ -1856,7 +1857,6 @@ export class Game {
     this.clampCam();
     if (mode === 'attack') {
       this.issue({ t: 'order', team: 0, squad: mine[0].id, kind: 'attack', x: this.frontX(1) * CELL, y: GH * 0.4 * CELL });
-      this.issue({ t: 'barrage', team: 0, x: this.frontX(1) * CELL, y: GH * 0.4 * CELL });
     }
   }
 }

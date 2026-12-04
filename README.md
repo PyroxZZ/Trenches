@@ -5,7 +5,7 @@ You hold the left, the enemy the right. The field starts completely open: each s
 supply bunker at its rear, where men and reinforcements come in. Every turn has two halves:
 
 - **Night (plan):** time stops. With an Apple Pencil or finger you draw trenches, place dugouts,
-  machine-gun posts and mortars, send sections to move or attack, mark mortar targets and call barrages.
+  machine-gun posts and wire, and send sections to move or attack.
 - **Day (resolve):** press **End night** and both sides' orders play out together for 40 seconds.
 
 Take the enemy's supply bunker (hold it with no defenders nearby for 8 seconds) or wipe out their men to win.
@@ -35,15 +35,14 @@ When you push changes, close the app fully and reopen it to get the new version.
 | Mouse | Left button draws, right button drags, wheel zooms |
 
 Build tools: **Trench** (full fire trench), **Shallow** (crawl trench, quick to dig),
-**Dugout** (deep shelter), **MG post** (covers the front with machine-gun fire, crewed by two men),
-**Mortar** (lobs rounds up to 70 cells), **Artillery** (a field gun that fires your barrages), and **Erase** (removes unfinished chalk lines).
+**Wire**, **Dugout** (deep shelter), **MG post** (covers the front with machine-gun fire, crewed by
+two men), **Ammo** (store that speeds up nearby MGs), and **Erase** (removes unfinished chalk lines).
+Mortars and artillery were taken out: they mostly made the men hide. Their code is still in the
+engine, switched off.
 
 Command tools:
 - **Orders:** draw an arrow starting on one of your sections. End it in your lines to move there, or
   across no man's land (or on the enemy) to attack. Attack arrows are red.
-- **Fire:** tap a point. Every mortar in range fires on it next day, walking its rounds in.
-- **Barrage:** tap a point and every crewed, loaded field gun fires 9 rounds on it next day. Build
-  **Artillery** first; each gun then needs two turns to reload. The badge shows guns ready.
 
 **Look** pans only. **Swap** puts the toolbars on the other side for left-handed players.
 
@@ -70,20 +69,19 @@ Command tools:
   last stretch, jump into the enemy trench and clear it along its length. Two sections sent at
   the same point attack side by side.
 - **Aim (stability):** each man's aim steadies while he is still, fastest lying down or braced on a
-  trench fire step, and is thrown off by running, by each shot, by near misses and by shellfire.
+  trench fire step, and is thrown off by running, by each shot and by near misses.
   Defenders in a trench shoot well; men firing on the run mostly miss. Suppress a trench before
   going over.
-- **Barrages lift:** sections forming up for an attack wait while their own guns shell the
-  objective, go over during the last rounds, and the guns stop as the infantry closes in.
+- **Covering fire:** while your men charge, your MG posts rake the trench they're attacking even
+  when nobody shows, keeping heads down and spoiling the defenders' aim. Running men are hard to
+  hit, and men charging in with the bayonet have the edge hand to hand. Best of all, sap close first.
 - **Dug in:** posts, dugouts and ammo stores joined to a trench take about a third of the damage,
   and an MG traverses faster. At night, works that aren't joined show "NOT DUG IN".
 - **Dig anywhere:** trenches, shallow trenches and wire can be planned anywhere on the map, even
-  across no man's land or behind the enemy line. Posts, dugouts and guns still go in your own half.
+  across no man's land or behind the enemy line. Posts and dugouts still go in your own half.
 - **Barbed wire** (Wire tool): draw a belt; men put it up like digging. Anyone crossing it is slowed
   to a crawl, and pathfinding goes round it. Shells cut it, and the owners repair it. Leave gaps.
-- **Observation post** (Observe): one spotter. Within 30 squares of it your mortars reach 40%
-  further and mortar and gun fire falls tighter.
-- **Ammo store** (Ammo): posts within 16 squares fire faster and guns reload a turn sooner. If it's
+- **Ammo store** (Ammo): MG posts within 16 squares fire faster. If it's
   destroyed, the stored shells go up.
 - **Trenches** are hard to destroy: a shell caves in part of the wall rather than levelling it; the
   men dig it out again.
@@ -93,18 +91,17 @@ Command tools:
   all-clear. If he falls, the bravest man takes over after a few seconds.
 - **Signs of life:** head glances, chatting in pairs, smoking, checking rifles, sitting down when
   tired, flinching at blasts, diving prone when a shell whistles in, barks.
-- **Artillery:** shells collapse trench walls (the chalk comes back, so men re-dig), make craters,
-  and wound or kill. Shrapnel carries along straight open trench but is stopped by bends, so
-  zigzags save lives. Dugouts take about eight heavy shells to wreck and are shored up again between bombardments.
+- **Explosions** (an ammo store going up) collapse trench walls, make craters and wound or kill.
+  Shrapnel carries along straight open trench but is stopped by bends, so zigzags save lives.
 - **Trenches are real cover:** a man crouched in a full trench can't be hit by rifle or MG fire
   from outside it; standing up to fire shows only head and shoulders. Men stoop when moving along
   a trench and are drawn sunk into it. Climbing out or dropping in takes about a second, so paths
   follow the trench lines and men only go over the top when it's really the shorter way.
-- **Ranges:** rifle 26 cells, MG 40, mortar 70.
+- **Ranges:** rifle 26 cells, MG 40.
 - **Combat:** riflemen pick the most exposed target in range, come up on the fire step to shoot and
   duck to reload. Near misses frighten men; frightened men keep their heads down. Attackers run
   forward, stop to fire, and go to ground when pinned. MG posts fire bursts across their arc,
-  mortars range in on their targets, and men who meet in a trench fight hand to hand.
+  and men who meet in a trench fight hand to hand.
 - **Wounded:** downed men call for a medic and crawl to cover. Mates run over and bandage them,
   and they limp on afterwards. Untreated wounded can bleed out.
 
@@ -112,15 +109,16 @@ Command tools:
 
 URL parameters for quick testing:
 
-- `?demo` orders a sample line: a zigzag trench, an MG post and a mortar, with both sections sent up.
+- `?demo` orders a sample line: a zigzag trench and an MG post, with both sections sent up.
 - `?nohint` hides the intro card.
 - `?pentest` shows a half-drawn zigzag stroke, to check the snapped preview.
-- `?demo=attack` also orders 1st Section to attack behind a barrage.
+- `?demo=attack` also orders 1st Section to attack.
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
 - The default map is 120×70; `?map=small` (100×60), `?map=medium` (140×80) and `?map=large` (240×120) give other sizes.
 - `?demo=sap` digs a sap across no man's land between two manned lines.
-- `?demo=support` is the same with two guns shelling the objective first.
+- `?demo=support` is the same with two MG posts giving covering fire.
+- `?demo=close` attacks from a trench sapped to eight squares from the enemy.
 - `?demo=assault` sets up two manned trench lines with your two sections ordered to attack.
 - `?seed=7` fixes the random seed so a battle replays the same way.
 - `?debug` prints a summary of both sides, structures, sections and the command log.
