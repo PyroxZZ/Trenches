@@ -18,6 +18,10 @@ export class World {
     this.scorch = new Float32Array(n);
     this.claim = new Int32Array(n).fill(-1); // soldier id digging this cell
     this.structId = new Int16Array(n).fill(-1);
+    // Barbed wire: how much is up (0..1), and which side ordered it. Laid like digging, cut by shells.
+    this.wire = new Float32Array(n);
+    this.wireOwn = new Int8Array(n).fill(-1);
+    this.wireCells = new Set();
     this.structs = [];
     this.nextStruct = 1;
     this.work = [new Set(), new Set()]; // cells still to dig, per team
@@ -42,11 +46,12 @@ export class World {
     }
   }
 
-  isWork(i) { return this.target[i] > this.depth[i] + EPS; }
+  isWork(i) { return this.target[i] > this.depth[i] + EPS || (this.wireOwn[i] >= 0 && this.wire[i] < 1 - EPS); }
+  isWire(i) { return this.wireOwn[i] >= 0 && !(this.target[i] > this.depth[i] + EPS); }
   refreshWork(i) {
     this.work[0].delete(i);
     this.work[1].delete(i);
-    const o = this.owner[i];
+    const o = this.owner[i] >= 0 ? this.owner[i] : this.wireOwn[i];
     if (o >= 0 && this.isWork(i)) this.work[o].add(i);
   }
 
@@ -68,12 +73,31 @@ export class World {
     if (this.kind[i] === K_STRUCT) return;
     if (this.owner[i] >= 0 && this.owner[i] !== team && this.depth[i] > 0.05) return; // someone else's trench
     if (target > this.target[i]) this.target[i] = target;
+    this.clearWire(i);
     this.kind[i] = K_TRENCH;
     this.owner[i] = team;
     this.refreshWork(i);
   }
 
+  clearWire(i) {
+    if (this.wireOwn[i] < 0 && !this.wire[i]) return;
+    this.wireOwn[i] = -1; this.wire[i] = 0; this.wireCells.delete(i);
+  }
+
+  addWire(i, team) {
+    if (this.kind[i] !== K_GROUND || this.depth[i] > 0.2) return; // wire goes on open ground
+    if (this.wireOwn[i] >= 0 && this.wireOwn[i] !== team) return;
+    this.wireOwn[i] = team;
+    this.wireCells.add(i);
+    this.refreshWork(i);
+  }
+
   eraseCell(i, team) {
+    if (this.wireOwn[i] === team) {
+      this.wireOwn[i] = -1; this.wire[i] = 0; this.wireCells.delete(i);
+      this.refreshWork(i);
+      return;
+    }
     if (this.owner[i] !== team || !this.isWork(i)) return;
     if (this.kind[i] === K_STRUCT) {
       const s = this.structAt(i);
@@ -106,6 +130,7 @@ export class World {
       this.kind[i] = K_STRUCT;
       this.structId[i] = s.id;
       this.owner[i] = team;
+      this.clearWire(i);
       this.target[i] = Math.max(this.target[i], depth);
       if (built) this.depth[i] = this.target[i];
       this.refreshWork(i);
@@ -163,6 +188,13 @@ export class World {
   }
 
   dig(i, amt) {
+    if (this.isWire(i)) {
+      // Knocking in pickets and stringing wire.
+      const a = Math.min(1 - this.wire[i], amt * 0.9);
+      this.wire[i] += a;
+      this.refreshWork(i);
+      return a;
+    }
     const room = this.target[i] - this.depth[i];
     if (room <= 0) return 0;
     const a = Math.min(room, amt);
@@ -212,16 +244,37 @@ export class World {
       if (st && st.complete) continue;
       if (d <= 1) {
         const f = 1 - d;
-        if (this.depth[i] > 0.1) this.depth[i] = Math.max(0, this.depth[i] - 0.5 * f * f - 0.1 * f);
+        if (this.depth[i] > 0.1) {
+          // Trenches shrug off most of a blast: a direct hit only caves in part of the wall.
+          const fall = 0.28 * f * f + 0.04 * f;
+          this.depth[i] = Math.max(0, this.depth[i] - fall);
+          this.spoil[i] = Math.min(1.1, this.spoil[i] + fall * 1.5);
+        }
         else this.crater[i] = Math.min(1, this.crater[i] + 0.6 * f * f + 0.15);
         this.scorch[i] = Math.min(1, this.scorch[i] + 0.8 * f + 0.1);
-        this.spoil[i] = Math.max(0, this.spoil[i] - 0.3 * f);
+        if (this.depth[i] <= 0.1) this.spoil[i] = Math.max(0, this.spoil[i] - 0.3 * f);
+        if (this.wire[i] > 0) this.wire[i] = Math.max(0, this.wire[i] - (1.4 * f + 0.2));
       } else {
         this.spoil[i] = Math.min(1.1, this.spoil[i] + 0.18);
       }
       this.refreshWork(i);
       this.touch(i);
     }
+  }
+
+  // Is this structure joined to its side's trench system? Dug-in works are far tougher.
+  dugIn(st) {
+    for (let y = st.y0 - 1; y <= st.y0 + st.h; y++) {
+      for (let x = st.x0 - 1; x <= st.x0 + st.w; x++) {
+        if (!this.inb(x, y)) continue;
+        if (x >= st.x0 && x < st.x0 + st.w && y >= st.y0 && y < st.y0 + st.h) continue;
+        const i = y * GW + x;
+        if (this.kind[i] === K_TRENCH && this.owner[i] === st.team && this.depth[i] > 0.5) return true;
+        const o = this.structAt(i);
+        if (o && o !== st && o.team === st.team && o.complete && o.type !== 'hq') return true;
+      }
+    }
+    return false;
   }
 
   makeCrater(cx, cy, r, s) {

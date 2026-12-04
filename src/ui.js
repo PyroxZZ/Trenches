@@ -108,7 +108,7 @@ export class UI {
       (enemy ? '' : `<div class="sub">${s.traitsText()}</div>`) +
       `<div class="doing">${s.activityText()}</div>` +
       (s.alive && !enemy
-        ? `<label>Health</label>${bar(s.health, '#8fb36a')}<label>Fear</label>${bar(s.fear, '#d0703f')}<label>Fatigue</label>${bar(s.fatigue, '#c9b061')}`
+        ? `<label>Health</label>${bar(s.health, '#8fb36a')}<label>Fear</label>${bar(s.fear, '#d0703f')}<label>Fatigue</label>${bar(s.fatigue, '#c9b061')}<label>Aim</label>${bar(s.stab, '#9fc0e0')}`
         : '');
   }
 }

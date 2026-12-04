@@ -61,6 +61,22 @@ Command tools:
   and they go over together. Men keep a ragged line, the ones ahead easing to a jog, then sprint the
   last stretch, jump into the enemy trench and clear it along its length. Two sections sent at
   the same point attack side by side.
+- **Aim (stability):** each man's aim steadies while he is still, fastest lying down or braced on a
+  trench fire step, and is thrown off by running, by each shot, by near misses and by shellfire.
+  Defenders in a trench shoot well; men firing on the run mostly miss. Suppress a trench before
+  going over.
+- **Barrages lift:** sections forming up for an attack wait while their own guns shell the
+  objective, go over during the last rounds, and the guns stop as the infantry closes in.
+- **Dug in:** posts, dugouts and ammo stores joined to a trench take about a third of the damage,
+  and an MG traverses faster. At night, works that aren't joined show "NOT DUG IN".
+- **Barbed wire** (Wire tool): draw a belt; men put it up like digging. Anyone crossing it is slowed
+  to a crawl, and pathfinding goes round it. Shells cut it, and the owners repair it. Leave gaps.
+- **Observation post** (Observe): one spotter. Within 30 squares of it your mortars reach 40%
+  further and mortar and gun fire falls tighter.
+- **Ammo store** (Ammo): posts within 16 squares fire faster and guns reload a turn sooner. If it's
+  destroyed, the stored shells go up.
+- **Trenches** are hard to destroy: a shell caves in part of the wall rather than levelling it; the
+  men dig it out again.
 - **Merging:** at the end of each day, a section down to one or two men joins the nearest other
   section, so the section cap doesn't fill up with scraps and reinforcements keep coming.
 - **Sergeants:** each section of 9 has an NCO who gives orders, calms his men, and calls cover and
@@ -93,6 +109,7 @@ URL parameters for quick testing:
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
 - `?map=medium` (140×80) and `?map=large` (240×120) give bigger fields; the default is a small 100×60 test map.
+- `?demo=support` is the same with two guns shelling the objective first.
 - `?demo=assault` sets up two manned trench lines with your two sections ordered to attack.
 - `?seed=7` fixes the random seed so a battle replays the same way.
 - `?debug` prints a summary of both sides, structures, sections and the command log.

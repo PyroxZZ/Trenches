@@ -207,7 +207,7 @@ export function renderPost(p) {
   const r = rng(p.id * 104729 + 7);
   ctx.setTransform(S, 0, 0, S, m * S, m * S);
   const cx = W / 2, cy = H / 2;
-  const R = p.type === 'gun' ? 12.5 : p.type === 'mg' ? 8.2 : 8.8;
+  const R = p.type === 'gun' ? 12.5 : p.type === 'mg' || p.type === 'obs' ? 8.2 : 8.8;
   // Dark pit floor.
   ctx.fillStyle = 'rgba(30,22,14,0.55)';
   ctx.beginPath(); ctx.arc(cx, cy, R - 1.6, 0, 6.2832); ctx.fill();
@@ -226,7 +226,7 @@ export function renderPost(p) {
   }
   // Sandbag ring, with a gap facing the rear.
   const rear = p.team === 1 ? 0 : Math.PI;
-  const n = p.type === 'gun' ? 16 : 11;
+  const n = p.type === 'gun' ? 16 : p.type === 'obs' ? 12 : 11;
   for (let k = 0; k < n; k++) {
     const a = (k / n) * Math.PI * 2;
     let d = a - rear;
@@ -235,6 +235,40 @@ export function renderPost(p) {
     const t = r();
     sandbag(ctx, cx + Math.cos(a) * R, cy + Math.sin(a) * R, 4.2, 2.3, a + Math.PI / 2 + (t - 0.5) * 0.2, BAG_TONES[(t * BAG_TONES.length) | 0]);
   }
+  return { canvas: c, ox: -m, oy: -m, w: W + m * 2, h: H + m * 2 };
+}
+
+// Ammunition store: a revetted pit stacked with shell crates and belt boxes under a tarpaulin.
+export function renderAmmo(p) {
+  const W = p.w * CELL, H = p.h * CELL, m = 5;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil((W + m * 2) * S);
+  c.height = Math.ceil((H + m * 2) * S);
+  const ctx = c.getContext('2d');
+  const r = rng(p.id * 7919 + 3);
+  ctx.setTransform(S, 0, 0, S, m * S, m * S);
+  ctx.fillStyle = 'rgba(30,22,14,0.6)';
+  ctx.fillRect(0.5, 0.5, W - 1, H - 1);
+  // Crates in rows.
+  for (let yy = 2; yy < H - 4; yy += 4.2) {
+    for (let xx = 2; xx < W - 5; xx += 5.4) {
+      const t = r();
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(xx + 0.6, yy + 0.7, 4.6, 3.4);
+      ctx.fillStyle = t < 0.5 ? '#5b5a3c' : '#6a5a3a'; ctx.fillRect(xx, yy, 4.6, 3.4);
+      ctx.fillStyle = 'rgba(255,240,200,0.16)'; ctx.fillRect(xx, yy, 4.6, 0.6);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(xx + 2.2, yy, 0.3, 3.4);
+    }
+  }
+  // A tarpaulin pulled over half of the stack.
+  ctx.fillStyle = 'rgba(70,74,52,0.92)';
+  ctx.beginPath(); ctx.moveTo(W * 0.45, 1); ctx.lineTo(W - 1, 1.5); ctx.lineTo(W - 1.5, H - 1); ctx.lineTo(W * 0.5, H - 1.5); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 0.4;
+  for (let k = 1; k < 4; k++) { ctx.beginPath(); ctx.moveTo(W * 0.47 + k * 3, 1.3); ctx.lineTo(W * 0.52 + k * 3, H - 1.3); ctx.stroke(); }
+  // Sandbags round the edge, except the rear entrance.
+  const rear = p.team === 1 ? 'e' : 'w';
+  const bag = (x, y, a) => { const t = r(); sandbag(ctx, x, y, 4.2, 2.3, a + (t - 0.5) * 0.2, BAG_TONES[(t * BAG_TONES.length) | 0]); };
+  for (let x = 1; x <= W - 1; x += 4) { bag(x, -1, 0); bag(x, H + 1, 0); }
+  for (let y = 2; y <= H - 2; y += 4) { if (rear !== 'w') bag(-1, y, Math.PI / 2); if (rear !== 'e') bag(W + 1, y, Math.PI / 2); }
   return { canvas: c, ox: -m, oy: -m, w: W + m * 2, h: H + m * 2 };
 }
 

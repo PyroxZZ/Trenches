@@ -109,3 +109,9 @@ body.lefty #info { left: auto; right: calc(env(safe-area-inset-right) + 90px); }
   max-height: 40vh; overflow: auto;
 }
 [hidden] { display: none !important; }
+
+/* The build bar has grown: on shorter screens make its buttons a little flatter so it all fits. */
+@media (max-height: 940px) {
+  #toolbar.panel button { height: 46px; }
+  #toolbar.panel button .ic { font-size: 15px; }
+}

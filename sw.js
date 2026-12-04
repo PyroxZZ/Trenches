@@ -1,6 +1,6 @@
 // Network-first service worker: when online you always get the latest push,
 // when offline the last cached copy is served.
-const CACHE = 'trenches-v12';
+const CACHE = 'trenches-v13';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './src/main.js', './src/game.js', './src/config.js', './src/util.js', './src/world.js', './src/terrain.js',

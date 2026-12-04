@@ -81,7 +81,38 @@ export class AIPlayer {
       const cx0 = Math.round(bx + (fx - bx) * 0.45) - d * gunCount * 3, cy0 = Math.round(GH * (gunCount ? 0.68 : 0.32));
       // Try nearby spots until one is clear of other works.
       for (const [ox, oy] of [[0, 0], [-d * 3, 0], [0, -4], [0, 4], [-d * 3, -4], [-d * 3, 4], [d * 2, 0]]) {
-        if (cmd({ t: 'build', kind: 'gun', cx: cx0 + ox, cy: cy0 + oy })) break;
+        if (cmd({ t: 'build', kind: 'gun', cx: cx0 + ox, cy: cy0 + oy })) {
+          // A trench forward to the line, so the pit is dug in and the crew can come and go.
+          const gx = cx0 + ox, gy = cy0 + oy;
+          cmd({ t: 'dig', pts: [{ x: (gx + d * 2) * CELL, y: gy * CELL }, { x: (fx - d * 2) * CELL, y: (gy + 2) * CELL }], w: 1, depth: DEPTH.trench });
+          break;
+        }
+      }
+    }
+
+    // An observation post just behind the front, and an ammunition store between the guns.
+    if (g.turn >= 3 && !posts('obs').length) {
+      const oy = Math.round(GH * rand(0.4, 0.6));
+      for (const dy of [0, -4, 4, -8, 8]) {
+        const ox = fx - d * 4;
+        if (cmd({ t: 'build', kind: 'obs', cx: ox, cy: oy + dy })) {
+          cmd({ t: 'dig', pts: [{ x: (ox + d * 1) * CELL, y: (oy + dy) * CELL }, { x: (fx - d * 1) * CELL, y: (oy + dy) * CELL }], w: 1, depth: DEPTH.trench });
+          break;
+        }
+      }
+    }
+    if (g.turn >= 4 && !posts('ammo').length && posts('gun').length) {
+      const [bx] = g.bunkerPos(team);
+      const ax = Math.round(bx + (fx - bx) * 0.45);
+      for (const dy of [0, -4, 4, -8, 8]) {
+        if (cmd({ t: 'build', kind: 'ammo', cx: ax, cy: Math.round(GH * 0.5) + dy })) break;
+      }
+    }
+    // Barbed wire out in front of the fire trench, in belts with gaps left for patrols and attacks.
+    if (g.turn === 3) {
+      const wx = fx + d * 5;
+      for (const [a, b] of [[0.06, 0.3], [0.38, 0.62], [0.7, 0.94]]) {
+        cmd({ t: 'wire', pts: [{ x: wx * CELL, y: GH * a * CELL }, { x: wx * CELL, y: GH * b * CELL }] });
       }
     }
 

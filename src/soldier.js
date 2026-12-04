@@ -3,7 +3,7 @@
 // fight, dig, crew a weapon, take cover, help the wounded, rest, or idle. Actions drive movement,
 // posture and animation. Small behaviours (glancing around, flinching, ducking at a whistle,
 // chatting, smoking) are what make them feel alive.
-import { CELL, GW, GH, WORLD_W, WORLD_H, RANGE, TRENCH_DEPTH, fwd } from './config.js';
+import { CELL, GW, GH, WORLD_W, WORLD_H, RANGE, TRENCH_DEPTH, fwd, fwdX } from './config.js';
 import { clamp, rand, pick, random, angDiff, turnToward, damp } from './util.js';
 
 const SURNAMES = ['Baker', 'Hughes', 'Miller', 'Novak', 'Dubois', 'Walsh', 'Carter', 'Fischer', 'Reid', 'Kowalski', 'Hart', 'Bell',
@@ -57,6 +57,7 @@ export class Soldier {
     this.diligence = rand(0.5, 1);
     this.steadiness = rand(0.35, 1);
     this.marksman = rand(0.7, 1.3);
+    this.stab = 1; // aim stability: full when settled, drained by moving, firing and near misses
     if (isNCO) { this.bravery = Math.max(this.bravery, 0.8); this.steadiness = Math.max(this.steadiness, 0.8); }
     this.smoker = random() < 0.45;
     this.health = 1; this.fatigue = rand(0, 0.15); this.fear = 0;
@@ -195,6 +196,15 @@ export class Soldier {
     this.updateMove(dt, g);
     this.updateLook(dt);
     if (this.moveAmt > 0.6) this.fatigue = Math.min(1, this.fatigue + dt * 0.002);
+    // Stability: running throws the aim off; lying, kneeling, or bracing on a trench's fire step settles it.
+    if (this.moveAmt > 0.8) this.stab -= dt * 0.45;
+    else if (this.moveAmt > 0.25) this.stab -= dt * 0.12;
+    else {
+      const braced = g.world.depth[this.cell] > 0.6 && this.inDugout < 0;
+      const rate = this.stance > 1.5 ? 0.75 : braced ? 0.65 : this.stance > 0.4 ? 0.5 : 0.32;
+      this.stab += dt * rate * (1 - 0.6 * this.fear) * (1 - 0.3 * this.fatigue);
+    }
+    this.stab = clamp(this.stab, 0, 1);
   }
 
   // ---------------------------------------------------------------- decision making
@@ -222,7 +232,7 @@ export class Soldier {
     this.scanFoe(g);
     const o = {};
     const threat = !!this.foe;
-    const attacking = ord && ord.kind === 'attack' && !this.arrived;
+    const attacking = ord && ord.kind === 'attack' && !this.arrived && !this.post;
     const moving = ord && ord.kind === 'move' && this.slot >= 0 && !this.slotReached;
     o.advance = attacking ? 1.05 + 0.3 * this.bravery - 1.1 * Math.max(0, this.fear - 0.45) : -1;
     // Once in the enemy trench, go along it after anyone still holding it.
@@ -500,7 +510,8 @@ export class Soldier {
     const prev = this.digT;
     const t = prev + dt * rate;
     if (prev < 0.62 && t >= 0.62) {
-      const got = w.dig(this.digCell, 0.3 * (0.85 + 0.3 * this.diligence));
+      const wiring = w.isWire(this.digCell);
+      const got = w.dig(this.digCell, 0.3 * (0.85 + 0.3 * this.diligence)) * (wiring ? 0 : 1);
       const a = this.angle;
       const bx = this.x + Math.cos(a) * 8, by = this.y + Math.sin(a) * 8;
       let tx, ty;
@@ -669,7 +680,12 @@ export class Soldier {
   findCover(g) {
     const w = g.world;
     let best = -1, bs = -1e9;
+    // Men in an attack go to ground where they are (a shell hole, the enemy's trench), they don't
+    // run all the way back to their own dugouts. Only panic sends them back.
+    const ord = this.squad.order;
+    const onAttack = ord && ord.kind === 'attack' && !this.post;
     for (const d of w.structs) {
+      if (onAttack) break;
       if (!d.complete || d.team !== this.team || (d.type !== 'dugout' && d.type !== 'hq')) continue;
       const load = g.dugoutLoad(d, this);
       if (load >= d.cells.length) continue;
@@ -682,7 +698,8 @@ export class Soldier {
       const s = 7 + this.fear * 4 - dist * (0.16 - this.fear * 0.07);
       if (s > bs) { bs = s; best = cell; }
     }
-    const local = this.findSpot(g, 9, (i) => w.cover(i) * 5 - g.dangerAtCell(i) * 3 - (w.isWork(i) ? 0.3 : 0));
+    const fwdBias = onAttack ? fwdX(this.team) : 0;
+    const local = this.findSpot(g, onAttack ? 6 : 9, (i) => w.cover(i) * 5 - g.dangerAtCell(i) * 3 - (w.isWork(i) ? 0.3 : 0) + fwdBias * ((i % GW) - this.x / CELL) * 0.15);
     if (local >= 0 && this.lastSpotScore > bs) { bs = this.lastSpotScore; best = local; }
     if (best >= 0 && best !== local) return best;
     if (local >= 0 && w.cover(local) < 0.2) return -1; // nothing better: drop flat where you are
@@ -820,6 +837,7 @@ export class Soldier {
     const shelter = this.inDugout >= 0 ? 0.9 : Math.min(1, g.world.cover(this.cell)) * 0.5;
     this.fear = clamp(this.fear + amt * (1 - shelter) * (1.25 - this.bravery * 0.55), 0, 1);
     this.flinch = Math.min(1, this.flinch + amt * 4);
+    this.stab = Math.max(0, this.stab - amt * 3 * (1 - shelter * 0.5)); // rounds cracking past spoil the aim
     if (fromX !== undefined && !this.lookAt) { this.lookAt = { x: fromX, y: fromY }; this.lookT = 1; }
     if (this.fear > 0.55 && random() < amt * 6 && this.action !== 'advance') this.duckT = Math.max(this.duckT, rand(0.5, 1.2));
   }
@@ -827,6 +845,7 @@ export class Soldier {
   hitByBlast(g, bx, by, dmg, fearAdd, knock) {
     if (!this.alive) return;
     this.fear = clamp(this.fear + fearAdd, 0, 1);
+    this.stab = Math.max(0, this.stab - fearAdd * 2.5); // shaken: hands not steady for a while
     const d = Math.hypot(bx - this.x, by - this.y);
     if (d < CELL * 16) {
       this.flinch = Math.min(1, this.flinch + (1 - d / (CELL * 16)) * 1.3);
@@ -856,7 +875,8 @@ export class Soldier {
     const stanceF = this.stance > 1.4 ? 0.32 : this.stance > 0.5 ? 0.72 : 1;
     const fat = 1 - 0.35 * this.fatigue;
     const limp = this.limpT > 0 ? 0.55 : 1;
-    const crawlF = this.downed ? 0.5 : 1;
+    // Barbed wire: picking a way through it is slow work, standing up in the open.
+    const crawlF = (this.downed ? 0.5 : 1) * (1 - 0.72 * g.world.wire[this.cell]);
     if (this.path) {
       let i = this.path[this.pathI];
       let [tx, ty] = g.world.center(i);

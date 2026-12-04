@@ -28,7 +28,9 @@ export const REINFORCE_EVERY = 3; // turns
 
 export const RANGE = { rifle: 26, mg: 40, mortar: 70 }; // in cells (field guns reach anywhere)
 export const GUN_RELOAD = 2; // turns between barrages from one gun
-export const POST_TYPES = new Set(['mg', 'mortar', 'gun']); // crewed weapon pits
+export const POST_TYPES = new Set(['mg', 'mortar', 'gun', 'obs']); // crewed pits
+export const SPOT_RANGE = 30;  // an observation post spots for mortars and guns this far around it
+export const AMMO_RANGE = 16;  // posts this close to an ammunition store fire and reload faster
 
 // Cells at least this deep count as trench: walking between trench and open ground means climbing.
 export const TRENCH_DEPTH = 0.55;
@@ -39,6 +41,8 @@ export const STRUCT = {
   mg: { w: 2, h: 2, depth: 0.9 },
   mortar: { w: 2, h: 2, depth: 0.9 },
   gun: { w: 3, h: 3, depth: 0.7 },  // field gun: fires the artillery barrages
+  obs: { w: 2, h: 2, depth: 0.9 },  // observation post: one spotter with field glasses
+  ammo: { w: 3, h: 2, depth: 1.0 }, // ammunition store: dug-in crates of shells and belts
 };
 
 // Direction each team faces (towards the enemy).

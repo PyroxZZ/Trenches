@@ -4,7 +4,7 @@
 // Every player action is a command object passed to issue(). The AI opponent issues the same
 // commands, and the simulation only uses seeded randomness, so a server can later run the same
 // game for two human players.
-import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, GUN_RELOAD, POST_TYPES, fwd, fwdX } from './config.js';
+import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, GUN_RELOAD, POST_TYPES, SPOT_RANGE, AMMO_RANGE, fwd, fwdX } from './config.js';
 import { clamp, rand, pick, gauss, random, setSeed, angDiff, turnToward } from './util.js';
 import { World, K_STRUCT } from './world.js';
 import { TerrainRenderer } from './terrain.js';
@@ -16,7 +16,7 @@ import { Input } from './input.js';
 import { UI } from './ui.js';
 import { AIPlayer } from './ai.js';
 import { findPath } from './path.js';
-import { renderDugout, renderBunker, renderPost, dugoutPoints } from './art.js';
+import { renderDugout, renderBunker, renderPost, renderAmmo, dugoutPoints } from './art.js';
 
 const STEP = 1 / 60;
 const DG = 4; // danger map bucket size in cells
@@ -24,7 +24,7 @@ const NAMES = [['1st Section', '2nd Section', '3rd Section', '4th Section', '5th
   ['Enemy 1st', 'Enemy 2nd', 'Enemy 3rd', 'Enemy 4th', 'Enemy 5th', 'Enemy 6th']];
 export const TEAM_COL = ['#a9c8e6', '#e8907c'];
 const ORDER_TOOLS = new Set(['order', 'fire', 'barrage']);
-export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', mortar: 'mortar', gun: 'gun' };
+export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', mortar: 'mortar', gun: 'gun', obs: 'obs', ammo: 'ammo' };
 
 export class Game {
   constructor(canvas, opts = {}) {
@@ -190,6 +190,9 @@ export class Game {
       case 'dig':
         this.stampLine(c.team, c.pts, c.w || (c.r >= 0.9 ? 2 : 1), c.depth);
         return true;
+      case 'wire':
+        for (const i of gridCells(snapPath(c.pts, 1), 1)) if (this.canBuildAt(c.team, i % GW)) w.addWire(i, c.team);
+        return true;
       case 'build': {
         if (!this.canBuildAt(c.team, c.cx) || !STRUCT[c.kind] || c.kind === 'hq') return false;
         return !!w.placeStruct(c.kind, c.team, c.cx, c.cy);
@@ -217,7 +220,7 @@ export class Game {
         for (const p of w.structs) {
           if (p.team !== c.team || p.type !== 'mortar') continue;
           const [px, py] = this.postCenter(p);
-          if (Math.hypot(c.x - px, c.y - py) / CELL > RANGE.mortar) continue;
+          if (Math.hypot(c.x - px, c.y - py) / CELL > this.mortarRange(c.team, c.x, c.y)) continue;
           p.mission = { x: c.x, y: c.y, shots: 0 };
           n++;
         }
@@ -228,7 +231,7 @@ export class Game {
         const guns = this.gunsReady(c.team);
         if (!guns.length || this.barrages.some((b) => b.team === c.team)) return false;
         guns.forEach((p, k) => {
-          p.readyTurn = this.turn + GUN_RELOAD;
+          p.readyTurn = this.turn + (this.ammoNear(p) ? GUN_RELOAD - 1 : GUN_RELOAD);
           this.barrages.push({ team: c.team, gun: p, x: c.x, y: c.y, n: 9, next: 2 + k * 0.4 + rand(0, 1) });
         });
         return true;
@@ -238,6 +241,27 @@ export class Game {
   }
 
   guns(team) { return this.world.structs.filter((p) => p.type === 'gun' && p.team === team && p.complete); }
+  // A manned observation post near a point: mortars reach further and all fire falls tighter there.
+  spotted(team, x, y) {
+    for (const p of this.world.structs) {
+      if (p.type !== 'obs' || p.team !== team || !p.complete || !p.manned) continue;
+      const [cx, cy] = this.postCenter(p);
+      if (Math.hypot(x - cx, y - cy) / CELL < SPOT_RANGE) return true;
+    }
+    return false;
+  }
+  mortarRange(team, x, y) { return RANGE.mortar * (this.spotted(team, x, y) ? 1.4 : 1); }
+  // An intact ammunition store close by: the crew never waits on ammunition.
+  ammoNear(p) {
+    const [cx, cy] = this.postCenter(p);
+    for (const a of this.world.structs) {
+      if (a.type !== 'ammo' || a.team !== p.team || !a.complete) continue;
+      const [ax, ay] = this.postCenter(a);
+      if (Math.hypot(ax - cx, ay - cy) / CELL < AMMO_RANGE) return true;
+    }
+    return false;
+  }
+
   gunsReady(team) { return this.guns(team).filter((p) => p.crew.length > 0 && (p.readyTurn || 0) <= this.turn); }
 
   // Where each man of a section should go. Holding or moving: the best covered cells round the
@@ -340,6 +364,17 @@ export class Game {
       if (o.phase === 'form') {
         const formed = men.filter((m) => m.formed).length;
         o.ready = formed >= men.length * 0.7 || o.t > 14;
+        // Our own guns still firing on the objective: wait for the barrage to lift, then go at once,
+        // while the defenders are still shaken.
+        // They go over during the last few rounds, so they reach the trench just as it lifts.
+        const shelling = this.barrages.some((b) => b.team === sq.team && b.n > 3 && Math.hypot(b.x - o.x, b.y - o.y) / CELL < 16);
+        if (shelling && o.t < 34) {
+          o.ready = false;
+          if (!o.saidWait && formed >= men.length * 0.5 && sq.nco && sq.nco.alive && !sq.nco.downed) {
+            o.saidWait = true;
+            sq.nco.say(this, pick(['Wait for the guns to lift!', 'Not yet, lads…', 'Steady… let the guns work.']), true);
+          }
+        }
         if (!o.saidForm && formed >= 1 && sq.nco && sq.nco.alive && !sq.nco.downed) {
           o.saidForm = true;
           sq.nco.say(this, pick(['Form up on me!', 'Line up, lads!', 'Wait for the whistle!', 'Fix bayonets…']), true);
@@ -433,7 +468,7 @@ export class Game {
   }
 
   // Test scene: both front trenches already dug and held; the player's two sections attack.
-  runAssault() {
+  runAssault(support) {
     const w = this.world;
     for (const team of [0, 1]) {
       const fx = this.frontX(team), pts = [];
@@ -451,6 +486,15 @@ export class Game {
     }
     const mine = this.squads.filter((q) => q.team === 0);
     mine.forEach((sq) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'attack', x: (this.frontX(1) + 0.5) * CELL, y: GH * 0.45 * CELL }));
+    if (support) {
+      // Two crewed guns behind the line shell the objective as the men form up.
+      for (const gy of [0.2, 0.8]) {
+        const gun = w.placeStruct('gun', 0, Math.round(GW * 0.22), Math.round(GH * gy), true);
+        const men = this.soldiers.filter((s) => s.team === 0 && !s.post).slice(-2);
+        for (const m of men) { m.post = gun; gun.crew.push(m); const [x, y] = w.center(this.postCell(gun, gun.crew.length - 1)); m.x = x; m.y = y; }
+      }
+      this.issue({ t: 'barrage', team: 0, x: (this.frontX(1) + 0.5) * CELL, y: GH * 0.45 * CELL });
+    }
     this.ai[1] = null;
     this.cam.x = GW * 0.5 * CELL; this.cam.y = GH * 0.5 * CELL;
     this.clampCam();
@@ -546,6 +590,7 @@ export class Game {
     const cov = w.cover(i);
     if (cov < 0.3) c += 0.35;       // men prefer to walk in trenches
     c += w.spoil[i] * 0.8;          // climbing over dirt piles is slow
+    c += w.wire[i] * 7;             // wire: go round it if at all possible
     if (w.crater[i] > 0.4 && w.depth[i] < 0.2) c += 0.3;
     if (w.kind[i] === K_STRUCT) { const st = w.structAt(i); if (st && st.type !== 'dugout' && st.type !== 'hq') c += 3; }
     if (fearful) {
@@ -655,12 +700,16 @@ export class Game {
   rifleShot(s, f) {
     const d = Math.hypot(f.x - s.x, f.y - s.y) / CELL;
     const e = this.exposure(f);
-    const p = 0.17 * s.marksman * e * (1 - 0.6 * d / RANGE.rifle) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.7 : 1);
+    // A settled man (full stability) shoots well; one firing on the run or under fire mostly misses.
+    const st = 0.22 + 0.78 * s.stab;
+    const p = 0.2 * s.marksman * e * st * (1 - 0.6 * d / RANGE.rifle) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.7 : 1);
+    s.stab = Math.max(0, s.stab - 0.35); // the kick and working the bolt
     s.shotAt = this.time;
     const hit = random() < p;
     const a = Math.atan2(f.y - s.y, f.x - s.x);
     const mx = s.x + Math.cos(a) * 9, my = s.y + Math.sin(a) * 9;
-    const ix = f.x + (hit ? 0 : gauss() * CELL * 1.2), iy = f.y + (hit ? 0 : gauss() * CELL * 1.2);
+    const miss = CELL * (0.8 + 1.4 * (1 - s.stab));
+    const ix = f.x + (hit ? 0 : gauss() * miss), iy = f.y + (hit ? 0 : gauss() * miss);
     this.fx.shot(mx, my, ix, iy, false);
     if (hit) f.takeHit(this, rand(0.35, 1.0), s.x, s.y, 10);
     else {
@@ -718,8 +767,9 @@ export class Game {
     const w = this.world;
     for (const p of w.structs) {
       if (!POST_TYPES.has(p.type)) continue;
+      p.dug = w.dugIn(p);
       p.crew = p.crew.filter((m) => m.alive && !m.downed && m.post === p);
-      if (!p.complete || p.crew.length >= 2) continue;
+      if (!p.complete || p.crew.length >= (p.type === 'obs' ? 1 : 2)) continue;
       const [cx, cy] = this.postCenter(p);
       let best = null, bd = CELL * 45;
       for (const s of this.live[p.team]) {
@@ -747,6 +797,10 @@ export class Game {
       if (!ready) { p.burst = 0; continue; }
       if (p.type === 'mg') this.updateMG(p, dt);
       else if (p.type === 'mortar') this.updateMortar(p, dt);
+      else if (p.type === 'obs') {
+        // The spotter sweeps the enemy line with his glasses.
+        p.aim = fwd(p.team) + Math.sin(this.time * 0.4 + p.id) * 0.7;
+      }
     }
   }
 
@@ -772,7 +826,9 @@ export class Game {
     const t = p.target;
     if (!t) return;
     const want = Math.atan2(t.y - cy, t.x - cx);
-    p.aim = turnToward(p.aim, want, dt * 1.6);
+    p.aim = turnToward(p.aim, want, dt * (p.dug ? 2.8 : 1.6));
+    // The gun settles between bursts; a long burst walks off target.
+    p.stab = Math.min(1, (p.stab ?? 1) + dt * 0.6);
     if (p.burst > 0) {
       p.shotT -= dt;
       while (p.shotT <= 0 && p.burst > 0) {
@@ -780,7 +836,7 @@ export class Game {
         p.burst--;
         p.shotT += 0.085;
       }
-      if (p.burst === 0) p.cd = rand(1.0, 2.0) * (p.crew.length >= 2 ? 1 : 1.7);
+      if (p.burst === 0) p.cd = rand(1.0, 2.0) * (p.crew.length >= 2 ? 1 : 1.7) * (this.ammoNear(p) ? 0.65 : 1);
     } else if (p.cd <= 0 && Math.abs(angDiff(p.aim, want)) < 0.12) {
       p.burst = 8 + Math.floor(random() * 8);
       p.shotT = 0;
@@ -789,7 +845,8 @@ export class Game {
 
   mgRound(p, t, cx, cy) {
     const d = Math.hypot(t.x - cx, t.y - cy) / CELL;
-    const spread = CELL * (0.6 + d * 0.035);
+    const spread = CELL * (0.6 + d * 0.035) * (1 + 1.6 * (1 - (p.stab ?? 1)));
+    p.stab = Math.max(0, (p.stab ?? 1) - (p.dug ? 0.03 : 0.045));
     const ix = t.x + gauss() * spread, iy = t.y + gauss() * spread;
     const mx = cx + Math.cos(p.aim) * 8, my = cy + Math.sin(p.aim) * 8;
     this.fx.shot(mx, my, ix, iy, true);
@@ -812,6 +869,7 @@ export class Game {
     if (p.mission) {
       tx = p.mission.x; ty = p.mission.y;
       scatter = Math.max(1.2, 3.2 - p.mission.shots * 0.5); // the crew walks its rounds onto the target
+      if (this.spotted(p.team, tx, ty)) scatter *= 0.6;
       p.mission.shots++;
     } else {
       // No fire mission: drop rounds on enemy infantry caught in the open within range.
@@ -819,7 +877,7 @@ export class Game {
       for (const f of this.live[1 - p.team]) {
         if (this.world.cover(f.cell) > 0.4) continue;
         const d = Math.hypot(f.x - cx, f.y - cy) / CELL;
-        if (d > RANGE.mortar || d < 12) continue;
+        if (d > this.mortarRange(p.team, f.x, f.y) || d < 12) continue;
         let n = 0;
         for (const o of this.live[1 - p.team]) if (Math.hypot(o.x - f.x, o.y - f.y) < CELL * 5) n++;
         if (n > bn) { bn = n; best = f; }
@@ -828,7 +886,7 @@ export class Game {
       tx = best.x; ty = best.y; scatter = 3;
     }
     p.aim = Math.atan2(ty - cy, tx - cx);
-    p.cd = p.crew.length >= 2 ? rand(5, 6.5) : rand(8, 10);
+    p.cd = (p.crew.length >= 2 ? rand(5, 6.5) : rand(8, 10)) * (this.ammoNear(p) ? 0.7 : 1);
     this.launchShell(p.team, tx + gauss() * scatter * CELL, ty + gauss() * scatter * CELL, 'mortar');
     this.fx.puff(cx + Math.cos(p.aim) * 3, cy + Math.sin(p.aim) * 3);
     this.fx.puff(cx, cy);
@@ -844,12 +902,15 @@ export class Game {
       const p = b.gun;
       if (p) p.recoil = Math.max(0, (p.recoil || 0) - dt * 2.5);
       if (b.n <= 0) continue;
+      // The guns lift as soon as their own infantry closes on the target.
+      if (this.live[b.team].some((m) => m.action === 'advance' && Math.hypot(m.x - b.x, m.y - b.y) / CELL < 10)) { b.n = 0; continue; }
       if (p && (!p.complete || !p.manned || !this.world.structs.includes(p))) continue;
       b.next -= dt;
       if (b.next > 0) continue;
-      b.next = rand(2.2, 3.2);
+      b.next = rand(2.2, 3.2) * (p && this.ammoNear(p) ? 0.8 : 1);
       b.n--;
-      const tx = b.x + gauss() * CELL * 6, ty = b.y + gauss() * CELL * 6;
+      const sc = this.spotted(b.team, b.x, b.y) ? 3.5 : 6;
+      const tx = b.x + gauss() * CELL * sc, ty = b.y + gauss() * CELL * sc;
       if (p) {
         const [cx, cy] = this.postCenter(p);
         p.aim = Math.atan2(ty - cy, tx - cx);
@@ -903,8 +964,11 @@ export class Game {
     if (hitSt) {
       // Dugouts are built to take shelling: a heavy shell takes off about an eighth, a mortar round
       // a twentieth. Gun pits are only sandbags and suffer more.
+      // Works joined to a trench (dug in) take far less: revetted, with somewhere for the blast to go.
       const shelter = hitSt.type === 'dugout' || hitSt.type === 'hq';
-      hitSt.hp -= (big ? 0.35 : 0.22) * (shelter ? (hitSt.type === 'hq' ? 0.25 : 0.36) : 0.8);
+      const dug = w.dugIn(hitSt);
+      const mult = hitSt.type === 'hq' ? 0.25 : shelter ? (dug ? 0.24 : 0.36) : hitSt.type === 'ammo' ? (dug ? 0.45 : 0.9) : (dug ? 0.3 : 0.8);
+      hitSt.hp -= (big ? 0.35 : 0.22) * mult;
       hitSt.art = null;
       wrecked = hitSt.hp <= 0;
     }
@@ -923,7 +987,7 @@ export class Game {
       if (s.inDugout >= 0) {
         p = wrecked && hitSt && s.inDugout === hitSt.id ? 0.8 : 0;
       } else if (inPost) {
-        p = 0.7;
+        p = w.dugIn(hitSt) ? 0.4 : 0.7;
       } else if (inTrench) {
         const los = w.lineOpen(bi, s.cell);
         if (los && blastInTrench) { reach = RT; p = 1; }
@@ -951,6 +1015,14 @@ export class Game {
         w.wreckStruct(hitSt);
         for (const m of [...hitSt.crew]) m.dropPost();
         hitSt.crew.length = 0;
+        if (hitSt.type === 'ammo') {
+          // The stored shells cook off in a string of secondary explosions.
+          const [ax, ay] = this.postCenter(hitSt);
+          for (let k = 0; k < 4; k++) {
+            this.shells.push({ x: ax + gauss() * CELL * 2.5, y: ay + gauss() * CELL * 2, t: 0, flight: 0.4 + k * rand(0.3, 0.6), warned: true, team: hitSt.team, kind: k % 2 ? 'mortar' : 'arty' });
+          }
+          this.fx.add({ t: 'flash', x: ax, y: ay, r: CELL * 5, life: 0.25, max: 0.25 });
+        }
       }
       this.fx.dust(x, y, 10, '#7d6a50');
     } else {
@@ -1064,6 +1136,7 @@ export class Game {
       return;
     }
     if (st.tool === 'fire' || st.tool === 'barrage') { this.tapAt(end.x, end.y); return; }
+    if (st.tool === 'wire') { this.issue({ t: 'wire', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })) }); return; }
     const depth = st.tool === 'crawl' ? DEPTH.crawl : DEPTH.trench;
     this.issue({ t: 'dig', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })), w: st.tool === 'crawl' ? 1 : 2, depth });
   }
@@ -1172,6 +1245,7 @@ export class Game {
 
     this.drawLabels(ctx);
     this.drawBlueprint(ctx, v);
+    this.drawWireCells(ctx);
     this.drawStructs(ctx, false);
     this.fx.drawLow(ctx);
 
@@ -1238,6 +1312,56 @@ export class Game {
 
   // Structures: dugouts and the HQ are drawn over the men (they are under the roof); posts are
   // drawn under the men (the crew stands in the pit) with the weapon on top.
+  // Barbed wire: coils on pickets, faint where it has been cut. Planned wire is chalked at night.
+  drawWireCells(ctx) {
+    const w = this.world, plan = this.phase === 'plan';
+    ctx.save();
+    ctx.lineWidth = 0.35;
+    for (const i of w.wireCells) {
+      const own = w.wireOwn[i];
+      const v = w.wire[i];
+      const x = (i % GW) * CELL, y = ((i / GW) | 0) * CELL;
+      if (v < 0.15) {
+        if (plan && own === this.team) {
+          ctx.strokeStyle = 'rgba(240,230,200,0.5)';
+          ctx.beginPath(); ctx.moveTo(x + 1.5, y + 1.5); ctx.lineTo(x + 6.5, y + 6.5); ctx.moveTo(x + 6.5, y + 1.5); ctx.lineTo(x + 1.5, y + 6.5); ctx.stroke();
+        }
+        continue;
+      }
+      if (own !== this.team && v < 0.5) continue;
+      // Tangled coils: several loose loops of varying size per cell, joined by strands to the
+      // neighbouring wire so a belt reads as one continuous entanglement.
+      let h = (i * 2654435761) >>> 0;
+      const rnd = () => { h = (h * 1103515245 + 12345) >>> 0; return (h >>> 8) / 16777216; };
+      const a = Math.min(1, 0.25 + 0.7 * v);
+      const n = Math.round(2 + 3 * v);
+      ctx.lineWidth = 0.28;
+      for (let k = 0; k < n; k++) {
+        ctx.strokeStyle = `rgba(${40 + (rnd() * 25) | 0},${36 + (rnd() * 20) | 0},30,${(a * (0.6 + 0.4 * rnd())).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(x + 1 + rnd() * 6, y + 1 + rnd() * 6, 1.2 + rnd() * 1.6, 1.8 + rnd() * 1.8, rnd() * 3.14, 0, 6.2832);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(30,27,22,${(a * 0.7).toFixed(2)})`;
+      ctx.lineWidth = 0.22;
+      const gx = i % GW, gy = (i / GW) | 0;
+      for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+        const j = (gy + dy) * GW + gx + dx;
+        if (gx + dx >= GW || gy + dy < 0 || gy + dy >= GH || w.wire[j] < 0.15) continue;
+        ctx.beginPath();
+        ctx.moveTo(x + 4 + (rnd() - 0.5) * 3, y + 4 + (rnd() - 0.5) * 3);
+        ctx.quadraticCurveTo(x + 4 + dx * 4 + (rnd() - 0.5) * 4, y + 4 + dy * 4 + (rnd() - 0.5) * 4, x + 4 + dx * 8 + (rnd() - 0.5) * 3, y + 4 + dy * 8 + (rnd() - 0.5) * 3);
+        ctx.stroke();
+      }
+      // A screw picket every other cell.
+      if (v > 0.5 && (gx + gy) % 2 === 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(x + 4.1, y + 4.3, 1, 1);
+        ctx.fillStyle = '#4a3a28'; ctx.fillRect(x + 3.6, y + 3.6, 1, 1);
+      }
+    }
+    ctx.restore();
+  }
+
   drawStructs(ctx, top) {
     const w = this.world;
     for (const d of w.structs) {
@@ -1273,8 +1397,18 @@ export class Game {
           ctx.fillText(String(occ), bx, by + 0.2);
         }
       } else {
-        if (!d.art) d.art = renderPost(d);
+        if (!d.art) d.art = d.type === 'ammo' ? renderAmmo(d) : renderPost(d);
         ctx.drawImage(d.art.canvas, x + d.art.ox, y + d.art.oy, d.art.w, d.art.h);
+        // At night, mark your works that aren't joined to a trench: they are much easier to knock out.
+        if (this.phase === 'plan' && d.team === this.team && d.type !== 'hq') {
+          d.dug = this.world.dugIn(d);
+          if (!d.dug) {
+            ctx.fillStyle = 'rgba(255,200,120,0.85)';
+            ctx.font = '700 3px -apple-system, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('NOT DUG IN', x + W / 2, y - 3);
+          }
+        }
       }
     }
   }
@@ -1297,6 +1431,7 @@ export class Game {
   }
 
   drawWeapon(ctx, p) {
+    if (p.type === 'ammo') return;
     const [cx, cy] = this.postCenter(p);
     ctx.save();
     ctx.translate(cx, cy);
@@ -1329,6 +1464,13 @@ export class Game {
       ctx.fillStyle = '#4c4f46'; ctx.fillRect(1.8, -0.8, 4.6, 1.6);
       ctx.fillStyle = '#1e1f1c'; ctx.fillRect(6.4, -0.3, 1.6, 0.6);
       ctx.fillStyle = '#5b5a3c'; ctx.fillRect(-1.2, 1.4, 2.2, 1.6); // ammunition box
+    } else if (p.type === 'obs') {
+      // Tripod with big artillery field glasses peering over the parapet.
+      ctx.strokeStyle = '#2a2a26'; ctx.lineWidth = 0.45;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-2, -1.8); ctx.moveTo(0, 0); ctx.lineTo(-2, 1.8); ctx.moveTo(0, 0); ctx.lineTo(1.5, 0); ctx.stroke();
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(1.1, -1.1, 2.8, 2.6);
+      ctx.fillStyle = '#3a3c36'; ctx.fillRect(0.8, -1.4, 2.6, 1.1); ctx.fillRect(0.8, 0.3, 2.6, 1.1);
+      ctx.fillStyle = 'rgba(190,220,255,0.6)'; ctx.fillRect(3.2, -1.2, 0.35, 0.7); ctx.fillRect(3.2, 0.5, 0.35, 0.7);
     } else {
       // Baseplate, bipod and tube pointing up-range.
       ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.arc(0.4, 0.5, 2.1, 0, 6.2832); ctx.fill();
@@ -1384,7 +1526,7 @@ export class Game {
       ctx.fillStyle = 'rgba(240,230,200,0.7)';
       ctx.font = '700 4px -apple-system, system-ui, sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText({ mg: 'MG', mortar: 'MORTAR', gun: 'GUN' }[d.type], x + W / 2, y + H / 2);
+      ctx.fillText({ mg: 'MG', mortar: 'MORTAR', gun: 'GUN', obs: 'OBS' }[d.type], x + W / 2, y + H / 2);
       ctx.strokeStyle = 'rgba(214,190,130,0.9)'; ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.arc(x + W / 2, y + H / 2, R, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
       ctx.restore();
@@ -1504,13 +1646,13 @@ export class Game {
     const st = this.input.stroke;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    const digTool = this.tool === 'trench' || this.tool === 'crawl';
+    const digTool = this.tool === 'trench' || this.tool === 'crawl' || this.tool === 'wire';
     const near = st && st.tip ? st.tip : this.hover;
     if (digTool && near && this.phase === 'plan') drawGrid(ctx, near.x, near.y);
-    if (st && (st.tool === 'trench' || st.tool === 'crawl')) {
+    if (st && (st.tool === 'trench' || st.tool === 'crawl' || st.tool === 'wire')) {
       // Preview exactly what will be dug: the grid squares of the snapped line, including the
       // stretch still trailing behind the pen on the stabilizer string.
-      const width = st.tool === 'crawl' ? 1 : 2;
+      const width = st.tool === 'trench' ? 2 : 1;
       const raw = st.tip ? [...st.pts, st.tip] : st.pts;
       const nodes = snapPath(straighten(raw), width);
       ctx.fillStyle = 'rgba(240,232,210,0.28)';
@@ -1556,7 +1698,7 @@ export class Game {
       ctx.fillStyle = ok ? 'rgba(240,232,210,0.15)' : 'rgba(255,120,100,0.15)';
       ctx.lineWidth = 0.8;
       ctx.setLineDash([2.5, 2]);
-      if (kind === 'dugout') {
+      if (kind === 'dugout' || kind === 'ammo') {
         ctx.fillRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
         ctx.strokeRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
       } else {
@@ -1566,6 +1708,11 @@ export class Game {
           ctx.setLineDash([1, 4]);
           ctx.strokeStyle = 'rgba(255,250,235,0.25)';
           ctx.beginPath(); ctx.arc(gx, gy, RANGE[kind] * CELL, kind === 'mg' ? -1.25 : 0, kind === 'mg' ? 1.25 : 6.2832); ctx.stroke();
+        }
+        if (kind === 'obs') {
+          ctx.setLineDash([1, 4]);
+          ctx.strokeStyle = 'rgba(160,210,255,0.35)';
+          ctx.beginPath(); ctx.arc(gx, gy, SPOT_RANGE * CELL, 0, 6.2832); ctx.stroke();
         }
       }
     } else if (this.hover && !st && digTool) {
@@ -1620,7 +1767,7 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
-    if (mode === 'assault') return this.runAssault();
+    if (mode === 'assault' || mode === 'support') return this.runAssault(mode === 'support');
     // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);
     const pts = [];
