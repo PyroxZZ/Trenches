@@ -485,7 +485,7 @@ export class Soldier {
   // ---------------------------------------------------------------- work and rest
   doDig(dt, g) {
     const w = g.world;
-    if (this.digCell < 0 || !w.isWork(this.digCell) || w.claim[this.digCell] !== this.id) {
+    if (this.digCell < 0 || !w.isWork(this.digCell) || w.claim[this.digCell] !== this.id || !w.canWork(this.digCell)) {
       this.release(g);
       const c = this.pickWork(g);
       if (c < 0) { this.action = 'idle'; this.sub = null; this.thinkT = 0; return; }
@@ -556,12 +556,14 @@ export class Soldier {
     const w = g.world;
     const cx = this.x / CELL, cy = this.y / CELL;
     let best = -1, bs = 1e9;
+    const cache = new Map();
     for (const i of w.work[this.team]) {
       const cl = w.claim[i];
       if (cl >= 0 && cl !== this.id) continue;
       const x = i % GW, y = (i / GW) | 0;
       let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
       if (s > bs) continue;
+      if (!w.canWork(i, cache)) continue; // that piece isn't joined up yet
       // Extend the trench from inside it: squares next to deep trench come before new ground.
       const covered = (x > 0 && w.depth[i - 1] >= TRENCH_DEPTH) || (x < GW - 1 && w.depth[i + 1] >= TRENCH_DEPTH) ||
         (y > 0 && w.depth[i - GW] >= TRENCH_DEPTH) || (y < GH - 1 && w.depth[i + GW] >= TRENCH_DEPTH);

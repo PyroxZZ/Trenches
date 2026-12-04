@@ -49,6 +49,12 @@ Command tools:
 
 ## What's in the prototype
 
+- **Trench pieces:** a planned trench is cut into pieces about three squares long. The men on a
+  piece dig it together, the whole piece deepening at once. A piece can only be dug once it joins
+  dug trench (or a dugout or pit), so lines grow piece by piece from their dug end. A line that joins
+  nothing gets a starting piece at its rear end, and on your own side of no man's land every fifth
+  piece is a starting piece too, so long lines go up in parallel. At night, pieces that can be dug
+  now are drawn bright; pieces still waiting are faint.
 - **Digging:** each man takes the nearest unclaimed job (trench, post or wire), preferring squares
   next to trench already dug: he stands down in the trench and cuts sideways into the next square,
   almost fully under cover, so a trench grows outward from its dug end like a sap. Soldiers claim chalked cells, dig them out with a full shovel animation and

@@ -19,6 +19,8 @@ import { findPath } from './path.js';
 import { renderDugout, renderBunker, renderPost, renderAmmo, dugoutPoints } from './art.js';
 
 const STEP = 1 / 60;
+const SEG_LEN = 3;     // trench piece length, in squares along the line
+const SEG_STARTS = 5;  // on your own ground, every fifth piece of a long line can be started fresh
 const DG = 4; // danger map bucket size in cells
 const NAMES = [['1st Section', '2nd Section', '3rd Section', '4th Section', '5th Section', '6th Section'],
   ['Enemy 1st', 'Enemy 2nd', 'Enemy 3rd', 'Enemy 4th', 'Enemy 5th', 'Enemy 6th']];
@@ -111,9 +113,44 @@ export class Game {
   // what the player sees in the preview is exactly what gets dug.
   stampLine(team, pts, width, depth) {
     const w = this.world;
-    for (const i of gridCells(snapPath(pts, width), width)) {
-      if (this.canDigAt(team, i % GW)) w.addBlueprint(i, depth, team);
+    const nodes = snapPath(pts, width);
+    const cells = [...gridCells(nodes, width)].filter((i) => this.canDigAt(team, i % GW));
+    for (const i of cells) w.addBlueprint(i, depth, team);
+    // Cut the line into pieces about three squares long, by distance along the line.
+    const along = (i) => {
+      const px = (i % GW) + 0.5, py = ((i / GW) | 0) + 0.5;
+      let best = 1e9, bt = 0, acc = 0;
+      for (let k = 0; k < Math.max(1, nodes.length - 1); k++) {
+        const a = nodes[k], b = nodes[k + 1] || a;
+        const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+        const t = L ? clamp(((px - a.x) * dx + (py - a.y) * dy) / (L * L), 0, 1) : 0;
+        const d = Math.hypot(px - a.x - dx * t, py - a.y - dy * t);
+        if (d < best) { best = d; bt = acc + t * L; }
+        acc += L;
+      }
+      return bt;
+    };
+    const groups = new Map();
+    for (const i of cells) {
+      const k = Math.floor(along(i) / SEG_LEN);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(i);
     }
+    const keys = [...groups.keys()].sort((a, b) => a - b);
+    if (!keys.length) return;
+    const fx = fwdX(team);
+    const ownGround = (x) => (team === 0 ? x < GW * NML_START : x >= GW * NML_END);
+    const segs = keys.map((k) => ({ k, sg: w.addSeg(groups.get(k), team, depth, false) })).filter((o) => o.sg);
+    if (!segs.length) return;
+    // If the new line doesn't join any dug trench, someone has to break ground: at its rear end,
+    // and (on your own side of no man's land) every few pieces so long lines go up in parallel.
+    const joined = segs.some((o) => w.segJoined(o.sg));
+    const midX = (sg) => sg.cells.reduce((a, c) => a + (c % GW), 0) / sg.cells.length;
+    if (!joined) {
+      const a = segs[0].sg, b = segs[segs.length - 1].sg;
+      (midX(a) * fx <= midX(b) * fx ? a : b).start = true;
+    }
+    for (const o of segs) if (o.k % SEG_STARTS === 0 && ownGround(midX(o.sg))) o.sg.start = true;
   }
 
   canBuildAt(team, x) { return team === 0 ? x < GW * BUILD_LIMIT : x >= GW * BUILD_LIMIT; }
@@ -1320,19 +1357,24 @@ export class Game {
     const work = w.work[this.team];
     if (!work.size) return;
     ctx.save();
-    ctx.beginPath();
+    // Pieces that can be dug now pulse brightly; pieces still waiting to be joined up are faint.
+    const cache = new Map();
+    const open = new Path2D(), wait = new Path2D();
     for (const i of work) {
       if (w.kind[i] === K_STRUCT) continue;
       const x = (i % GW) * CELL, y = ((i / GW) | 0) * CELL;
       if (x < v.x0 - CELL || x > v.x1 || y < v.y0 - CELL || y > v.y1) continue;
-      ctx.rect(x, y, CELL, CELL);
+      (w.canWork(i, cache) ? open : wait).rect(x, y, CELL, CELL);
     }
     ctx.globalAlpha = 0.5 + 0.15 * Math.sin(performance.now() / 330);
     ctx.fillStyle = this.hatch;
-    ctx.fill();
+    ctx.fill(open);
     ctx.globalAlpha = 0.1;
     ctx.fillStyle = '#f2ead2';
-    ctx.fill();
+    ctx.fill(open);
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = this.hatch;
+    ctx.fill(wait);
     ctx.restore();
   }
 

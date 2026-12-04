@@ -1,6 +1,6 @@
 // The ground: a grid of cells holding dig depth, blueprint target depth, owner team, spoil
 // (dirt piles), craters and scorch marks, plus structures (dugouts, HQs, MG and mortar posts).
-import { CELL, GW, GH, NML_START, NML_END, STRUCT } from './config.js';
+import { CELL, GW, GH, NML_START, NML_END, STRUCT, TRENCH_DEPTH } from './config.js';
 import { clamp, rand } from './util.js';
 
 export const K_GROUND = 0, K_TRENCH = 1, K_STRUCT = 2;
@@ -22,6 +22,11 @@ export class World {
     this.wire = new Float32Array(n);
     this.wireOwn = new Int8Array(n).fill(-1);
     this.wireCells = new Set();
+    // Trench pieces: a planned trench is cut into short pieces that a crew digs together. A piece
+    // can only be worked once it joins something already dug (or it is a starting piece).
+    this.segId = new Int32Array(n).fill(-1);
+    this.segs = new Map();
+    this.nextSeg = 1;
     this.structs = [];
     this.nextStruct = 1;
     this.work = [new Set(), new Set()]; // cells still to dig, per team
@@ -106,6 +111,11 @@ export class World {
     }
     this.target[i] = this.depth[i] > 0.05 ? this.depth[i] : 0;
     if (this.depth[i] <= 0.05) { this.kind[i] = K_GROUND; this.owner[i] = -1; }
+    if (this.segId[i] >= 0) {
+      const sg = this.segs.get(this.segId[i]);
+      this.segId[i] = -1;
+      if (sg) { sg.cells = sg.cells.filter((c) => c !== i); if (!sg.cells.length) this.segs.delete(sg.id); }
+    }
     this.refreshWork(i);
   }
 
@@ -195,6 +205,18 @@ export class World {
       this.refreshWork(i);
       return a;
     }
+    const sg = this.segId[i] >= 0 ? this.segs.get(this.segId[i]) : null;
+    if (!sg) return this.digOne(i, amt);
+    // A trench piece deepens all along its length together: every man's work is shared out.
+    const open = sg.cells.filter((c) => this.target[c] - this.depth[c] > 0);
+    if (!open.length) { this.finishSeg(sg); return 0; }
+    let got = 0;
+    for (const c of open) got += this.digOne(c, amt / open.length);
+    if (sg.cells.every((c) => this.depth[c] >= this.target[c] - EPS)) this.finishSeg(sg);
+    return got;
+  }
+
+  digOne(i, amt) {
     const room = this.target[i] - this.depth[i];
     if (room <= 0) return 0;
     const a = Math.min(room, amt);
@@ -210,6 +232,51 @@ export class World {
       if (s) this.checkStruct(s);
     }
     return a;
+  }
+
+  // ---- trench pieces
+  addSeg(cells, team, target, start) {
+    const own = cells.filter((c) => this.segId[c] < 0 && this.owner[c] === team && this.kind[c] === 1 && this.target[c] > this.depth[c] + EPS);
+    if (!own.length) return null;
+    const sg = { id: this.nextSeg++, team, cells: own, target, start };
+    for (const c of own) this.segId[c] = sg.id;
+    this.segs.set(sg.id, sg);
+    return sg;
+  }
+
+  finishSeg(sg) {
+    for (const c of sg.cells) if (this.segId[c] === sg.id) this.segId[c] = -1;
+    this.segs.delete(sg.id);
+  }
+
+  // Does this piece join dug trench (or a dugout or pit) at any of its edges?
+  segJoined(sg) {
+    const need = Math.min(TRENCH_DEPTH, sg.target) - 0.05;
+    for (const c of sg.cells) {
+      if (this.depth[c] >= need) return true;
+      const x = c % GW, y = (c / GW) | 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+        const j = yy * GW + xx;
+        if (this.segId[j] === sg.id) continue;
+        if (this.depth[j] >= need) return true;
+      }
+    }
+    return false;
+  }
+
+  segOpen(sg) { return sg.start || this.segJoined(sg); }
+
+  // May this work square be dug yet? Squares of a trench piece wait until the piece is joined up.
+  canWork(i, cache) {
+    const id = this.segId[i];
+    if (id < 0) return true;
+    if (cache && cache.has(id)) return cache.get(id);
+    const sg = this.segs.get(id);
+    const ok = !sg || this.segOpen(sg);
+    if (cache) cache.set(id, ok);
+    return ok;
   }
 
   // Is there open trench (no earth wall) along the straight line from cell a to cell b?
