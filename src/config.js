@@ -23,7 +23,7 @@ export const DEPTH = {
 
 export const TURN_TIME = 40;     // seconds of simulation per turn
 export const START_SQUADS = 2;
-export const MAX_SQUADS = 4;
+export const MAX_SQUADS = 6;
 export const REINFORCE_EVERY = 3; // turns
 
 export const RANGE = { rifle: 26, mg: 40, mortar: 70 }; // in cells (field guns reach anywhere)
@@ -43,8 +43,26 @@ export const STRUCT = {
   gun: { w: 3, h: 3, depth: 0.7 },  // field gun: fires the artillery barrages
   obs: { w: 2, h: 2, depth: 0.9 },  // observation post: one spotter with field glasses
   ammo: { w: 3, h: 2, depth: 1.0 }, // ammunition store: dug-in crates of shells and belts
+  fob: { w: 3, h: 3, depth: 1.35 }, // forward base: claims the ground around it, men come up through it
 };
 
 // Direction each team faces (towards the enemy).
 export const fwd = (team) => (team === 0 ? 0 : Math.PI);
 export const fwdX = (team) => (team === 0 ? 1 : -1);
+
+// ---- Supply. Everything costs supply; each side earns some every turn.
+export const SUPPLY_START = 150;
+export const SUPPLY_INCOME = 50;      // per turn from the supply bunker
+export const SUPPLY_PER_FOB = 15;     // per turn for each forward base held
+export const COST = {
+  trench: 0.4, crawl: 0.2, wire: 0.3, // per square
+  dugout: 15, mg: 30, ammo: 20, fob: 60,
+};
+// Sections you can buy at night. They arrive at your most forward base.
+export const UNITS = {
+  rifle: { name: 'Rifles', cost: 60, men: 9 },
+  assault: { name: 'Assault', cost: 75, men: 8 },
+  engineer: { name: 'Engineers', cost: 45, men: 6 },
+};
+export const FOB_R = 16;   // a forward base claims the ground this many squares around it
+export const FOB_TAKE = 10; // seconds the enemy must hold a forward base, unopposed, to wreck it

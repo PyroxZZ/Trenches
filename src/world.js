@@ -97,18 +97,25 @@ export class World {
     this.refreshWork(i);
   }
 
+  // Returns what was taken off the plan, so its supply can be refunded.
   eraseCell(i, team) {
     if (this.wireOwn[i] === team) {
+      const unbuilt = this.wire[i] < 0.5;
       this.wireOwn[i] = -1; this.wire[i] = 0; this.wireCells.delete(i);
       this.refreshWork(i);
-      return;
+      return unbuilt ? { wire: 1 } : null;
     }
-    if (this.owner[i] !== team || !this.isWork(i)) return;
+    if (this.owner[i] !== team || !this.isWork(i)) return null;
     if (this.kind[i] === K_STRUCT) {
       const s = this.structAt(i);
-      if (s && s.type !== 'hq' && !s.complete) this.removeStruct(s);
-      return;
+      if (s && s.type !== 'hq' && !s.complete) {
+        const untouched = s.cells.every((c) => this.depth[c] < 0.1);
+        this.removeStruct(s);
+        return untouched ? { struct: s.type } : null;
+      }
+      return null;
     }
+    const fresh = this.depth[i] <= 0.05 ? (this.target[i] >= 0.9 ? 'trench' : 'crawl') : null;
     this.target[i] = this.depth[i] > 0.05 ? this.depth[i] : 0;
     if (this.depth[i] <= 0.05) { this.kind[i] = K_GROUND; this.owner[i] = -1; }
     if (this.segId[i] >= 0) {
@@ -117,6 +124,7 @@ export class World {
       if (sg) { sg.cells = sg.cells.filter((c) => c !== i); if (!sg.cells.length) this.segs.delete(sg.id); }
     }
     this.refreshWork(i);
+    return fresh ? { [fresh]: 1 } : null;
   }
 
   canPlace(type, cx, cy) {

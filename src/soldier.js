@@ -57,6 +57,11 @@ export class Soldier {
     this.diligence = rand(0.5, 1);
     this.steadiness = rand(0.35, 1);
     this.marksman = rand(0.7, 1.3);
+    // What sort of section he's in: assault troops fight close and hard, engineers dig fast.
+    this.kind = squad.kind || 'rifle';
+    this.range = RANGE.rifle; this.hitMul = 1; this.meleeB = 0; this.spMul = 1; this.digMul = 1;
+    if (this.kind === 'assault') { this.range = RANGE.rifle * 0.6; this.hitMul = 1.5; this.meleeB = 0.2; this.spMul = 1.12; this.bravery = Math.min(1, this.bravery + 0.25); }
+    if (this.kind === 'engineer') { this.digMul = 1.8; this.marksman *= 0.8; }
     this.stab = 1; // aim stability: full when settled, drained by moving, firing and near misses
     if (isNCO) { this.bravery = Math.max(this.bravery, 0.8); this.steadiness = Math.max(this.steadiness, 0.8); }
     this.smoker = random() < 0.45;
@@ -214,7 +219,7 @@ export class Soldier {
     for (const f of foes) {
       if (f.inDugout >= 0) continue;
       const d = Math.hypot(f.x - this.x, f.y - this.y) / CELL;
-      if (d > RANGE.rifle) continue;
+      if (d > this.range) continue;
       const e = g.exposure(f);
       if (e <= 0.02) continue;
       const s = d / (0.25 + e);
@@ -242,7 +247,7 @@ export class Soldier {
     o.move = moving ? 0.95 - 0.6 * Math.max(0, this.fear - 0.3) : -1;
     o.crew = this.post ? 1.15 - 0.6 * this.fear : -1;
     o.fight = threat && !attacking ? 0.72 + 0.25 * this.bravery - 0.8 * this.fear : -1;
-    const enemyNear = this.foe && this.foeD < RANGE.rifle * 0.85;
+    const enemyNear = this.foe && this.foeD < this.range * 0.85;
     o.dig = w.work[this.team].size && !enemyNear && !attacking
       ? 0.55 * this.diligence * (1 - 0.8 * this.fatigue) * (1 - 1.25 * this.fear) * (this.isNCO ? 0.45 : 1) + (sq.call === 'dig' ? 0.12 : 0)
       : -1;
@@ -345,7 +350,7 @@ export class Soldier {
       this.posture = 'ready';
       this.faceGoal = fwd(this.team) === 1 ? 0 : Math.PI;
       this.stanceGoal = g.world.cover(this.cell) > 0.6 ? 0.95 : 1.1;
-      if (this.foe && this.foeD < RANGE.rifle) this.shootAt(dt, g, 1.4);
+      if (this.foe && this.foeD < this.range) this.shootAt(dt, g, 1.4);
       return;
     }
     this.posture = 'ready';
@@ -368,7 +373,7 @@ export class Soldier {
       this.shootAt(dt, g, 1);
       return;
     }
-    if (this.foe && this.foeD < RANGE.rifle * 0.9 && random() < dt * 0.1) { this.pauseT = rand(0.9, 1.4); this.shootT = Math.min(this.shootT, 0.8); return; }
+    if (this.foe && this.foeD < this.range * 0.9 && random() < dt * 0.1) { this.pauseT = rand(0.9, 1.4); this.shootT = Math.min(this.shootT, 0.8); return; }
     if (this.near(g, this.slot, 1.0)) {
       this.arrived = true; this.path = null; this.thinkT = 0;
       if (g.world.depth[this.cell] > 0.4 && random() < 0.3) this.say(g, ['In the trench!', 'Clear it out!', 'Get in there!']);
@@ -520,7 +525,7 @@ export class Soldier {
     const t = prev + dt * rate;
     if (prev < 0.62 && t >= 0.62) {
       const wiring = w.isWire(this.digCell);
-      const got = w.dig(this.digCell, 0.3 * (0.85 + 0.3 * this.diligence)) * (wiring ? 0 : 1);
+      const got = w.dig(this.digCell, 0.3 * this.digMul * (0.85 + 0.3 * this.diligence)) * (wiring ? 0 : 1);
       const a = this.angle;
       const bx = this.x + Math.cos(a) * 8, by = this.y + Math.sin(a) * 8;
       let tx, ty;
@@ -895,7 +900,7 @@ export class Soldier {
   // ---------------------------------------------------------------- locomotion
   updateMove(dt, g) {
     let dx = 0, dy = 0;
-    const sp = SPEED[this.moveMode] * CELL;
+    const sp = SPEED[this.moveMode] * CELL * this.spMul;
     const stanceF = this.stance > 1.4 ? 0.32 : this.stance > 0.5 ? 0.72 : 1;
     const fat = 1 - 0.35 * this.fatigue;
     const limp = this.limpT > 0 ? 0.55 : 1;

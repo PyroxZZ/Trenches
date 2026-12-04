@@ -2,7 +2,7 @@
 
 A top-down trench warfare game for iPad and tablets, playable as a PWA.
 You hold the left, the enemy the right. The field starts completely open: each side has only a small
-supply bunker at its rear, where men and reinforcements come in. Every turn has two halves:
+supply bunker at its rear, where men and supplies come in. Every turn has two halves:
 
 - **Night (plan):** time stops. With an Apple Pencil or finger you draw trenches, place dugouts,
   machine-gun posts and wire, and send sections to move or attack.
@@ -48,6 +48,21 @@ Command tools:
 
 ## What's in the prototype
 
+- **Supply:** everything costs supply, shown at the top. Each side starts with 150 and gets 50 a
+  night from its bunker, plus 15 for every forward base it holds. Trench costs 0.4 a square,
+  shallow trench 0.2, wire 0.3; a dugout 15, an MG post 30, an ammo store 20, a forward base 60.
+  Erasing a plan you haven't started gives the supply back. There are no free reinforcements.
+- **Shop:** at night, buy sections at the top of the screen (up to 6 sections):
+  **Rifles** (9 men, 60), **Assault** (8 men, 75: short range but deadly close up, quicker, braver,
+  strong hand to hand) and **Engineers** (6 men, 45: dig nearly twice as fast, poorer shots). New
+  sections come in at your most forward base, or at the bunker if you have none.
+- **Territory:** you hold your side up to no man's land, outlined in your colour at night.
+  Works (posts, dugouts, bases) can only be built on ground you hold. A finished **forward base**
+  claims everything within 16 squares (the nearest base wins where claims overlap), so you push
+  the front by building bases further forward. A base falls when the enemy holds it for about ten
+  seconds with none of its own men within seven squares: it is wrecked and its ground is lost.
+  The computer builds one behind its line on turn 3 and pushes a second one into no man's land
+  later, and goes for your forward bases when it attacks.
 - **Trench pieces:** a planned trench is cut into pieces about three squares long. The men on a
   piece dig it together, the whole piece deepening at once. A piece can only be dug once it joins
   dug trench (or a dugout or pit), so lines grow piece by piece from their dug end. A line that joins
@@ -78,7 +93,7 @@ Command tools:
 - **Dug in:** posts, dugouts and ammo stores joined to a trench take about a third of the damage,
   and an MG traverses faster. At night, works that aren't joined show "NOT DUG IN".
 - **Dig anywhere:** trenches, shallow trenches and wire can be planned anywhere on the map, even
-  across no man's land or behind the enemy line. Posts and dugouts still go in your own half.
+  across no man's land or behind the enemy line. Posts, dugouts and bases need ground you hold.
 - **Barbed wire** (Wire tool): draw a belt; men put it up like digging. Anyone crossing it is slowed
   to a crawl, and pathfinding goes round it. Shells cut it, and the owners repair it. Leave gaps.
 - **Ammo store** (Ammo): MG posts within 16 squares fire faster. If it's
@@ -86,7 +101,7 @@ Command tools:
 - **Trenches** are hard to destroy: a shell caves in part of the wall rather than levelling it; the
   men dig it out again.
 - **Merging:** at the end of each day, a section down to one or two men joins the nearest other
-  section, so the section cap doesn't fill up with scraps and reinforcements keep coming.
+  section, so the section cap doesn't fill up with scraps.
 - **Sergeants:** each section of 9 has an NCO who gives orders, calms his men, and calls cover and
   all-clear. If he falls, the bravest man takes over after a few seconds.
 - **Signs of life:** head glances, chatting in pairs, smoking, checking rifles, sitting down when

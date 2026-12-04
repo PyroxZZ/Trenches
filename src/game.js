@@ -4,7 +4,7 @@
 // Every player action is a command object passed to issue(). The AI opponent issues the same
 // commands, and the simulation only uses seeded randomness, so a server can later run the same
 // game for two human players.
-import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, GUN_RELOAD, POST_TYPES, SPOT_RANGE, AMMO_RANGE, fwd, fwdX } from './config.js';
+import { CELL, GW, GH, TS, WORLD_W, WORLD_H, DEPTH, TRENCH_DEPTH, NML_START, NML_END, BUILD_LIMIT, TURN_TIME, START_SQUADS, MAX_SQUADS, REINFORCE_EVERY, RANGE, STRUCT, GUN_RELOAD, POST_TYPES, SPOT_RANGE, AMMO_RANGE, SUPPLY_START, SUPPLY_INCOME, SUPPLY_PER_FOB, COST, UNITS, FOB_R, FOB_TAKE, fwd, fwdX } from './config.js';
 import { clamp, rand, pick, gauss, random, setSeed, angDiff, turnToward } from './util.js';
 import { World, K_STRUCT } from './world.js';
 import { TerrainRenderer } from './terrain.js';
@@ -25,8 +25,9 @@ const DG = 4; // danger map bucket size in cells
 const NAMES = [['1st Section', '2nd Section', '3rd Section', '4th Section', '5th Section', '6th Section'],
   ['Enemy 1st', 'Enemy 2nd', 'Enemy 3rd', 'Enemy 4th', 'Enemy 5th', 'Enemy 6th']];
 export const TEAM_COL = ['#a9c8e6', '#e8907c'];
+const STRUCT_NAME = { dugout: 'Dugout', mg: 'MG post', ammo: 'Ammo store', fob: 'Forward base' };
 const ORDER_TOOLS = new Set(['order', 'fire', 'barrage']);
-export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', ammo: 'ammo' };
+export const BUILD_TOOLS = { dugout: 'dugout', mg: 'mg', ammo: 'ammo', fob: 'fob' };
 
 export class Game {
   constructor(canvas, opts = {}) {
@@ -55,6 +56,8 @@ export class Game {
     this.barrages = [];             // barrages ordered for this turn
     this.shells = [];
     this.capture = [0, 0];          // seconds the enemy has held each side's HQ
+    this.supply = [SUPPLY_START, SUPPLY_START];
+    this.terrKey = ''; this.terr = null; this.terrPath = null;
     this.winner = -1;
     this.cam = { x: WORLD_W * 0.18, y: WORLD_H * 0.5, zoom: 2 };
     this.minZoom = 0.5; this.maxZoom = 6;
@@ -115,6 +118,10 @@ export class Game {
     const w = this.world;
     const nodes = snapPath(pts, width);
     const cells = [...gridCells(nodes, width)].filter((i) => this.canDigAt(team, i % GW));
+    // Pay for the squares that are new work.
+    const fresh = cells.filter((i) => w.kind[i] !== K_STRUCT && w.target[i] < depth - 0.01 && !(w.owner[i] >= 0 && w.owner[i] !== team && w.depth[i] > 0.05));
+    const cost = fresh.length * (depth >= 0.9 ? COST.trench : COST.crawl);
+    if (!this.pay(team, cost)) return false;
     for (const i of cells) w.addBlueprint(i, depth, team);
     // Cut the line into pieces about three squares long, by distance along the line.
     const along = (i) => {
@@ -130,6 +137,7 @@ export class Game {
       }
       return bt;
     };
+    this.lastCost = cost;
     const groups = new Map();
     for (const i of cells) {
       const k = Math.floor(along(i) / SEG_LEN);
@@ -137,11 +145,11 @@ export class Game {
       groups.get(k).push(i);
     }
     const keys = [...groups.keys()].sort((a, b) => a - b);
-    if (!keys.length) return;
+    if (!keys.length) return true;
     const fx = fwdX(team);
     const ownGround = (x) => (team === 0 ? x < GW * NML_START : x >= GW * NML_END);
     const segs = keys.map((k) => ({ k, sg: w.addSeg(groups.get(k), team, depth, false) })).filter((o) => o.sg);
-    if (!segs.length) return;
+    if (!segs.length) return true;
     // If the new line doesn't join any dug trench, someone has to break ground: at its rear end,
     // and (on your own side of no man's land) every few pieces so long lines go up in parallel.
     const joined = segs.some((o) => w.segJoined(o.sg));
@@ -151,9 +159,53 @@ export class Game {
       (midX(a) * fx <= midX(b) * fx ? a : b).start = true;
     }
     for (const o of segs) if (o.k % SEG_STARTS === 0 && ownGround(midX(o.sg))) o.sg.start = true;
+    return true;
   }
 
-  canBuildAt(team, x) { return team === 0 ? x < GW * BUILD_LIMIT : x >= GW * BUILD_LIMIT; }
+  // ---- Territory. Each side holds its own ground behind no man's land. A finished forward base
+  // claims everything within FOB_R squares of it, the nearest base winning where claims overlap.
+  // Works (posts, dugouts, bases) can only be built on ground you hold; trenches go anywhere.
+  terrOwner(x, y) {
+    let best = -1, bd = FOB_R * FOB_R + 0.01;
+    for (const p of this.fobs()) {
+      const dx = x + 0.5 - (p.x0 + p.w / 2), dy = y + 0.5 - (p.y0 + p.h / 2), d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = p.team; }
+    }
+    if (best >= 0) return best;
+    if (x < GW * NML_START) return 0;
+    if (x >= GW * NML_END) return 1;
+    return -1;
+  }
+  fobs() { return this.world.structs.filter((p) => p.type === 'fob' && p.complete); }
+  canBuildAt(team, x, y = GH >> 1) { return this.terrOwner(x, y) === team; }
+  // Every forward base adds to the supply a side gets each night.
+  income(team) { return SUPPLY_INCOME + SUPPLY_PER_FOB * this.fobs().filter((p) => p.team === team).length; }
+  pay(team, amt) {
+    if (this.supply[team] + 1e-6 < amt) return false;
+    this.supply[team] -= amt;
+    return true;
+  }
+
+  // The territory map, rebuilt whenever a forward base is finished or lost.
+  territory() {
+    const key = this.fobs().map((p) => p.id + ':' + p.team).join(',');
+    if (this.terr && key === this.terrKey) return this.terr;
+    this.terrKey = key;
+    const t = this.terr = new Int8Array(GW * GH);
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) t[y * GW + x] = this.terrOwner(x, y);
+    // Outline of each side's ground, for drawing.
+    this.terrPath = [new Path2D(), new Path2D()];
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+      const o = t[y * GW + x];
+      if (o < 0) continue;
+      const P = this.terrPath[o];
+      if (x + 1 < GW && t[y * GW + x + 1] !== o) { P.moveTo((x + 1) * CELL, y * CELL); P.lineTo((x + 1) * CELL, (y + 1) * CELL); }
+      if (x > 0 && t[y * GW + x - 1] !== o) { P.moveTo(x * CELL, y * CELL); P.lineTo(x * CELL, (y + 1) * CELL); }
+      if (y + 1 < GH && t[(y + 1) * GW + x] !== o) { P.moveTo(x * CELL, (y + 1) * CELL); P.lineTo((x + 1) * CELL, (y + 1) * CELL); }
+      if (y > 0 && t[(y - 1) * GW + x] !== o) { P.moveTo(x * CELL, y * CELL); P.lineTo((x + 1) * CELL, y * CELL); }
+    }
+    return t;
+  }
   // Trenches and wire can be dug anywhere on the map.
   canDigAt() { return true; }
 
@@ -187,12 +239,13 @@ export class Game {
     return p;
   }
 
-  spawnSquad(team, x, y) {
-    const mine = this.squads.filter((s) => s.team === team);
-    if (mine.filter((s) => s.members.some((m) => m.alive && !m.downed)).length >= MAX_SQUADS) return null;
-    const n = mine.length;
-    const sq = { id: this.squads.length, n, team, name: NAMES[team][n % 6], nco: null, members: [], cd: 2, order: null, call: null, leaderless: 0 };
-    for (let k = 0; k < 9; k++) {
+  spawnSquad(team, x, y, kind = 'rifle') {
+    if (!this.canSpawn(team)) return null;
+    const n = this.squads.filter((s) => s.team === team).length;
+    const tag = kind === 'rifle' ? '' : ' ' + UNITS[kind].name;
+    const name = NAMES[team][n % 6].replace(' Section', '') + (kind === 'rifle' && team === 0 ? ' Section' : tag);
+    const sq = { id: this.squads.length, n, team, kind, name, nco: null, members: [], cd: 2, order: null, call: null, leaderless: 0 };
+    for (let k = 0; k < UNITS[kind].men; k++) {
       const s = new Soldier(x + rand(-30, 30) * 0.3, y + rand(-24, 24), sq, k === 0);
       sq.members.push(s);
       this.soldiers.push(s);
@@ -200,6 +253,23 @@ export class Game {
     sq.nco = sq.members[0];
     this.squads.push(sq);
     return sq;
+  }
+
+  canSpawn(team) {
+    return this.squads.filter((s) => s.team === team && s.members.some((m) => m.alive && !m.downed)).length < MAX_SQUADS;
+  }
+
+  // Where bought sections come in: the forward base nearest the enemy, or else the supply bunker.
+  entryPoint(team) {
+    const d = fwdX(team);
+    let best = null;
+    for (const p of this.world.structs) {
+      if (p.type !== 'fob' || p.team !== team || !p.complete || (p.cap || 0) > 0) continue;
+      if (!best || p.x0 * d > best.x0 * d) best = p;
+    }
+    if (best) { const [x, y] = this.postCenter(best); return { x: x - d * CELL * 3, y, base: best }; }
+    const [hx, hy] = this.bunkerPos(team);
+    return { x: (hx + d * 3) * CELL, y: hy * CELL, base: null };
   }
 
   // New sections march in from the rear edge every few turns.
@@ -227,23 +297,43 @@ export class Game {
     const w = this.world;
     switch (c.t) {
       case 'dig':
-        this.stampLine(c.team, c.pts, c.w || (c.r >= 0.9 ? 2 : 1), c.depth);
+        return this.stampLine(c.team, c.pts, c.w || (c.r >= 0.9 ? 2 : 1), c.depth);
+      case 'wire': {
+        const cells = [...gridCells(snapPath(c.pts, 1), 1)].filter((i) => w.kind[i] === 0 && w.depth[i] <= 0.2 && w.wireOwn[i] < 0);
+        if (!this.pay(c.team, cells.length * COST.wire)) return false;
+        this.lastCost = cells.length * COST.wire;
+        for (const i of cells) w.addWire(i, c.team);
         return true;
-      case 'wire':
-        for (const i of gridCells(snapPath(c.pts, 1), 1)) if (this.canDigAt(c.team, i % GW)) w.addWire(i, c.team);
-        return true;
+      }
       case 'build': {
-        if (!this.canBuildAt(c.team, c.cx) || !BUILD_TOOLS[c.kind]) return false;
+        if (!BUILD_TOOLS[c.kind] || !this.canBuildAt(c.team, c.cx, c.cy) || !w.canPlace(c.kind, c.cx, c.cy)) return false;
+        if (!this.pay(c.team, COST[c.kind])) return false;
         return !!w.placeStruct(c.kind, c.team, c.cx, c.cy);
       }
       case 'erase': {
         const r = 1.6, cx = c.x / CELL, cy = c.y / CELL;
+        let back = 0;
         for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
           for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
             if (!w.inb(x, y) || Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > r) continue;
-            w.eraseCell(y * GW + x, c.team);
+            const got = w.eraseCell(y * GW + x, c.team);
+            if (!got) continue;
+            if (got.struct) back += COST[got.struct] || 0;
+            else for (const k in got) back += COST[k] || 0;
           }
         }
+        this.supply[c.team] += back;
+        return true;
+      }
+      case 'buy': {
+        const u = UNITS[c.kind];
+        if (!u || !this.canSpawn(c.team) || !this.pay(c.team, u.cost)) return false;
+        const e = this.entryPoint(c.team);
+        const sq = this.spawnSquad(c.team, e.x, e.y, c.kind);
+        if (!sq) { this.supply[c.team] += u.cost; return false; }
+        this.assignSlots(sq, e.x - fwdX(c.team) * CELL * 3, e.y, 'hold');
+        for (const m of sq.members) { const [mx, my] = w.center(m.slot); m.x = (m.x + mx) / 2; m.y = (m.y + my) / 2; }
+        sq.nco.say(this, 'Reinforcements, reporting!', true);
         return true;
       }
       case 'order': {
@@ -476,9 +566,8 @@ export class Game {
       if (!men.length || men.every((m) => (sq.order.kind === 'attack' ? m.arrived : m.slotReached))) sq.order = null;
     }
     this.mergeSquads();
-    for (const team of [0, 1]) {
-      if ((this.turn - 1) % REINFORCE_EVERY === 0) this.reinforce(team);
-    }
+    for (const team of [0, 1]) this.supply[team] += this.income(team);
+    if (this.ui) this.ui.toast(`Supplies are in: +${this.income(this.team)}`);
     for (const team of [0, 1]) {
       const able = this.soldiers.some((s) => s.team === team && s.alive && !s.downed);
       if (!able && this.winner < 0) this.winner = 1 - team;
@@ -766,7 +855,7 @@ export class Game {
     const e = this.exposure(f);
     // A settled man (full stability) shoots well; one firing on the run or under fire mostly misses.
     const st = 0.22 + 0.78 * s.stab;
-    const p = 0.2 * s.marksman * e * st * (1 - 0.6 * d / RANGE.rifle) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.45 : 1);
+    const p = 0.2 * s.marksman * s.hitMul * e * st * (1 - 0.6 * d / s.range) * (1 - 0.5 * s.fear) * (f.moveAmt > 0.8 ? 0.45 : 1);
     s.stab = Math.max(0, s.stab - 0.35); // the kick and working the bolt
     s.shotAt = this.time;
     const hit = random() < p;
@@ -808,7 +897,7 @@ export class Game {
         a.faceGoal = Math.atan2(b.y - a.y, b.x - a.x);
         b.faceGoal = a.faceGoal + Math.PI;
         // Men coming on with the bayonet have the edge over men caught in their trench.
-        const push = (m) => (m.action === 'advance' || m.action === 'clear' ? 0.15 : 0);
+        const push = (m) => (m.action === 'advance' || m.action === 'clear' ? 0.15 : 0) + m.meleeB;
         const pa = 0.5 + 0.3 * (a.bravery - b.bravery) - 0.3 * (a.fear - b.fear) + push(a) - push(b);
         const loser = random() < pa ? b : a, winner = loser === a ? b : a;
         loser.takeHit(this, rand(0.5, 1.2), winner.x, winner.y, 30);
@@ -1174,7 +1263,8 @@ export class Game {
 
   // The enemy takes your HQ by holding it with nobody left to throw them out.
   updateCapture(dt) {
-    for (const p of this.world.structs) {
+    for (const p of [...this.world.structs]) {
+      if (p.type === 'fob' && p.complete) { this.updateFobCapture(p, dt); continue; }
       if (p.type !== 'hq') continue;
       const [cx, cy] = this.postCenter(p);
       let att = 0, def = 0;
@@ -1186,6 +1276,22 @@ export class Game {
     }
   }
 
+  // A forward base falls when the enemy holds it with none of its own side close by. It is
+  // wrecked, and the ground it claimed is lost.
+  updateFobCapture(p, dt) {
+    const [cx, cy] = this.postCenter(p);
+    let att = 0, def = 0;
+    for (const s of this.live[1 - p.team]) if (Math.hypot(s.x - cx, s.y - cy) < CELL * 5) att++;
+    for (const s of this.live[p.team]) if (Math.hypot(s.x - cx, s.y - cy) < CELL * 7) def++;
+    if (att > 0 && def === 0) p.cap = (p.cap || 0) + dt * Math.min(2, 0.6 + att * 0.2);
+    else p.cap = Math.max(0, (p.cap || 0) - dt * 0.5);
+    if (p.cap < FOB_TAKE) return;
+    this.fx.explosion(cx, cy, 1);
+    this.audio.boom && this.audio.boom(0.6, 0);
+    this.world.removeStruct(p);
+    this.ui.toast(p.team === this.team ? 'Your forward base has been overrun!' : 'Enemy forward base taken!');
+  }
+
   // ---------------------------------------------------------------- player input → commands
   commitStroke(st) {
     const team = this.team;
@@ -1194,8 +1300,10 @@ export class Game {
     if (st.tool === 'erase' || st.tool === 'pan') return;
     if (BUILD_TOOLS[st.tool]) {
       const cx = Math.floor(end.x / CELL), cy = Math.floor(end.y / CELL);
-      if (!this.canBuildAt(team, cx)) { this.ui.toast("Can't build that far forward"); return; }
+      if (!this.canBuildAt(team, cx, cy)) { this.ui.toast('You can only build on ground you hold — put a forward base nearer'); return; }
+      if (this.supply[team] < COST[st.tool]) { this.ui.toast(`Not enough supply (${COST[st.tool]} needed)`); return; }
       if (!this.issue({ t: 'build', team, kind: st.tool, cx, cy })) this.ui.toast("Can't build there");
+      else this.ui.toast(`${STRUCT_NAME[st.tool]} planned: −${COST[st.tool]} supply`);
       return;
     }
     if (st.tool === 'order') {
@@ -1207,9 +1315,21 @@ export class Game {
       return;
     }
     if (st.tool === 'fire' || st.tool === 'barrage') { this.tapAt(end.x, end.y); return; }
-    if (st.tool === 'wire') { this.issue({ t: 'wire', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })) }); return; }
+    const said = (ok, what) => this.ui.toast(ok ? `${what}: −${Math.ceil(this.lastCost)} supply` : `Not enough supply for that ${what.toLowerCase()}`);
+    if (st.tool === 'wire') { said(this.issue({ t: 'wire', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })) }), 'Wire'); return; }
     const depth = st.tool === 'crawl' ? DEPTH.crawl : DEPTH.trench;
-    this.issue({ t: 'dig', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })), w: st.tool === 'crawl' ? 1 : 2, depth });
+    said(this.issue({ t: 'dig', team, pts: straighten(st.pts).map((p) => ({ x: p.x, y: p.y })), w: st.tool === 'crawl' ? 1 : 2, depth }), 'Trench');
+  }
+
+  buy(kind) {
+    const u = UNITS[kind];
+    if (this.phase !== 'plan') { this.ui.toast('New sections can only come up at night'); return; }
+    if (!this.canSpawn(this.team)) { this.ui.toast(`You already have ${MAX_SQUADS} sections`); return; }
+    if (this.supply[this.team] < u.cost) { this.ui.toast(`Not enough supply (${u.cost} needed)`); return; }
+    if (this.issue({ t: 'buy', team: this.team, kind })) {
+      const e = this.entryPoint(this.team);
+      this.ui.toast(`${u.name} section on its way up ${e.base ? 'to your forward base' : 'from the bunker'}`);
+    }
   }
 
   eraseAt(wx, wy) {
@@ -1315,6 +1435,7 @@ export class Game {
     }
 
     this.drawLabels(ctx);
+    this.drawTerritory(ctx);
     this.drawBlueprint(ctx, v);
     this.drawWireCells(ctx);
     this.drawStructs(ctx, false);
@@ -1356,6 +1477,22 @@ export class Game {
       ctx.rotate(-Math.PI / 2);
       ctx.fillText("NO MAN'S LAND", 0, 0);
       ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // The edge of each side's ground: bold at night (where you may build), faint by day.
+  drawTerritory(ctx) {
+    this.territory();
+    const plan = this.phase === 'plan';
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const team of [0, 1]) {
+      ctx.strokeStyle = TEAM_COL[team];
+      ctx.globalAlpha = plan ? (team === this.team ? 0.75 : 0.45) : 0.18;
+      ctx.lineWidth = plan ? 1.1 : 0.7;
+      ctx.setLineDash(team === this.team ? [] : [3, 3]);
+      ctx.stroke(this.terrPath[team]);
     }
     ctx.restore();
   }
@@ -1442,7 +1579,7 @@ export class Game {
     const w = this.world;
     for (const d of w.structs) {
       const x = d.x0 * CELL, y = d.y0 * CELL, W = d.w * CELL, H = d.h * CELL;
-      const shelter = d.type === 'dugout' || d.type === 'hq';
+      const shelter = d.type === 'dugout' || d.type === 'hq' || d.type === 'fob';
       if (d.team !== this.team && !d.complete) {
         // You only see the enemy's works once they are well under way.
         let prog = 0;
@@ -1455,14 +1592,15 @@ export class Game {
       }
       if (!d.complete) { if (!top) this.drawFrame(ctx, d, x, y, W, H); continue; }
       if (shelter) {
-        const side = d.type === 'hq' ? (d.team === 0 ? 'w' : 'e') : this.dugoutEntrance(d);
+        const bunker = d.type === 'hq' || d.type === 'fob';
+        const side = bunker ? (d.team === 0 ? 'w' : 'e') : this.dugoutEntrance(d);
         const dmg = d.hp >= 0.99 ? 0 : d.hp > 0.45 ? 1 : 2;
         const key = side + dmg;
-        if (!d.art || d.art.key !== key) d.art = { key, side, ...(d.type === 'hq' ? renderBunker(d, dmg) : renderDugout(d, side, dmg)), pts: dugoutPoints(d, side) };
+        if (!d.art || d.art.key !== key) d.art = { key, side, ...(bunker ? renderBunker(d, dmg) : renderDugout(d, side, dmg)), pts: dugoutPoints(d, side) };
         const a = d.art;
         ctx.drawImage(a.canvas, x + a.ox, y + a.oy, a.w, a.h);
         const occ = this.dugoutOccupants(d);
-        if (d.type === 'hq') this.drawFlag(ctx, d, x, y, W);
+        if (bunker) this.drawFlag(ctx, d, x, y, W);
         if (occ && d.team === this.team) {
           const [bx, by] = [x + W - 2.5, y + 2.5];
           ctx.fillStyle = 'rgba(20,16,10,0.8)';
@@ -1499,10 +1637,10 @@ export class Game {
     ctx.fillStyle = TEAM_COL[d.team];
     ctx.beginPath(); ctx.moveTo(px, py - 9); ctx.quadraticCurveTo(px + 3, py - 8.5 + wave, px + 6, py - 8 + wave * 0.5);
     ctx.lineTo(px + 6, py - 5.5 + wave * 0.5); ctx.quadraticCurveTo(px + 3, py - 6 + wave, px, py - 5.5); ctx.fill();
-    const cap = this.capture[d.team];
+    const cap = d.type === 'hq' ? this.capture[d.team] / 8 : (d.cap || 0) / FOB_TAKE;
     if (cap > 0) {
       ctx.strokeStyle = 'rgba(255,90,60,0.9)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(x + W / 2, y + d.h * CELL / 2, 14, -Math.PI / 2, -Math.PI / 2 + (cap / 8) * Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + W / 2, y + d.h * CELL / 2, 14, -Math.PI / 2, -Math.PI / 2 + cap * Math.PI * 2); ctx.stroke();
     }
   }
 
@@ -1769,12 +1907,15 @@ export class Game {
       const { w: sw, h: sh } = STRUCT[kind];
       const cx = Math.floor(gp.x / CELL), cy = Math.floor(gp.y / CELL);
       const x0 = cx - (sw >> 1), y0 = cy - (sh >> 1);
-      const ok = this.world.canPlace(kind, cx, cy) && this.canBuildAt(this.team, cx);
+      const ok = this.world.canPlace(kind, cx, cy) && this.canBuildAt(this.team, cx, cy) && this.supply[this.team] >= COST[kind];
       ctx.strokeStyle = ok ? 'rgba(255,250,235,0.85)' : 'rgba(255,120,100,0.85)';
       ctx.fillStyle = ok ? 'rgba(240,232,210,0.15)' : 'rgba(255,120,100,0.15)';
       ctx.lineWidth = 0.8;
       ctx.setLineDash([2.5, 2]);
-      if (kind === 'dugout' || kind === 'ammo') {
+      if (kind === 'fob') {
+        ctx.beginPath(); ctx.arc((x0 + sw / 2) * CELL, (y0 + sh / 2) * CELL, FOB_R * CELL, 0, 6.2832); ctx.stroke();
+      }
+      if (kind === 'dugout' || kind === 'ammo' || kind === 'fob') {
         ctx.fillRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
         ctx.strokeRect(x0 * CELL, y0 * CELL, sw * CELL, sh * CELL);
       } else {
@@ -1843,6 +1984,7 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
+    this.supply = [9999, 9999];
     if (mode === 'assault' || mode === 'support' || mode === 'sap' || mode === 'close') return this.runAssault(mode);
     // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);

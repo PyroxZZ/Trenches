@@ -1,5 +1,5 @@
 // DOM overlay: tool buttons, turn control, status line, selected-soldier card, toasts, hint.
-import { TURN_TIME } from './config.js';
+import { TURN_TIME, COST, UNITS } from './config.js';
 
 export class UI {
   constructor(g) {
@@ -15,6 +15,7 @@ export class UI {
     this.endBtn = $('btn-end');
 
     document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => this.setTool(b.dataset.tool)));
+    document.querySelectorAll('[data-buy]').forEach((b) => b.addEventListener('click', () => g.buy(b.dataset.buy)));
     this.endBtn.addEventListener('click', () => g.endTurn());
     $('btn-pause').addEventListener('click', () => { g.paused = !g.paused; this.labels(); });
     $('btn-speed').addEventListener('click', () => { g.speed = g.speed === 1 ? 2 : g.speed === 2 ? 4 : 1; this.labels(); });
@@ -28,8 +29,8 @@ export class UI {
     if (localStorage.getItem('tw-lefty') === '1') document.body.classList.add('lefty');
 
     const hint = $('hint');
-    if (localStorage.getItem('tw-hint4') === '1') hint.hidden = true;
-    $('hint-ok').addEventListener('click', () => { hint.hidden = true; localStorage.setItem('tw-hint4', '1'); });
+    if (localStorage.getItem('tw-hint5') === '1') hint.hidden = true;
+    $('hint-ok').addEventListener('click', () => { hint.hidden = true; localStorage.setItem('tw-hint5', '1'); });
 
     // iOS only starts audio inside a user gesture.
     for (const ev of ['pointerdown', 'pointerup', 'touchend']) document.addEventListener(ev, () => g.audio.unlock(), true);
@@ -73,6 +74,14 @@ export class UI {
     this.$('btn-pause').disabled = plan;
     this.$('btn-speed').disabled = plan;
 
+    // Supply and the shop.
+    const sup = Math.floor(g.supply[team] + 1e-6);
+    this.$('supply-n').textContent = sup;
+    this.$('supply-inc').textContent = `+${g.income(team)} a night`;
+    const room = g.canSpawn(team);
+    document.querySelectorAll('[data-buy]').forEach((b) => { b.disabled = !plan || !room || sup < UNITS[b.dataset.buy].cost; });
+    document.querySelectorAll('.tool[data-tool]').forEach((b) => { const c = COST[b.dataset.tool]; if (c >= 10) b.classList.toggle('poor', sup < c); });
+
     const mine = g.soldiers.filter((s) => s.team === team);
     const theirs = g.soldiers.filter((s) => s.team !== team);
     const able = (l) => l.filter((s) => s.alive && !s.downed).length;
@@ -103,7 +112,7 @@ export class UI {
     const enemy = s.team !== team;
     this.info.innerHTML =
       `<div class="name">${enemy ? 'Enemy soldier' : `${s.rank} ${s.name}`}</div>` +
-      `<div class="sub">${s.squad.name}${s.squad.nco === s ? ' · section leader' : ''}</div>` +
+      `<div class="sub">${s.squad.name}${s.squad.nco === s ? ' · section leader' : ''}${s.kind !== 'rifle' ? ' · ' + UNITS[s.kind].name.toLowerCase() : ''}</div>` +
       (enemy ? '' : `<div class="sub">${s.traitsText()}</div>`) +
       `<div class="doing">${s.activityText()}</div>` +
       (s.alive && !enemy

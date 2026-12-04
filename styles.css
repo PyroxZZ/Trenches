@@ -115,3 +115,26 @@ body.lefty #info { left: auto; right: calc(env(safe-area-inset-right) + 90px); }
   #toolbar.panel button { height: 46px; }
   #toolbar.panel button .ic { font-size: 15px; }
 }
+
+.panel button .badge.cost { background: rgba(214, 190, 130, 0.9); color: #1d1810; top: 2px; right: 3px; font-size: 10px; }
+.panel button.poor .badge.cost { background: #6b2a20; color: #f3d2c8; }
+#shop {
+  position: fixed; top: calc(env(safe-area-inset-top) + 10px); left: 50%; transform: translateX(-50%);
+  display: flex; gap: 6px; z-index: 5; align-items: stretch;
+}
+#shop #supply, #shop button {
+  border-radius: 12px; border: 1px solid rgba(255, 240, 200, 0.14);
+  background: rgba(28, 24, 18, 0.82); color: #eee6d2;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  font: 600 11px/1.15 -apple-system, system-ui, sans-serif;
+}
+#shop #supply { padding: 5px 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 74px; }
+#shop #supply b { font-size: 19px; color: #f3d98f; }
+#shop #supply span { opacity: 0.7; font-size: 10px; }
+#shop #supply i { font-style: normal; font-size: 10px; color: #a8d08a; }
+#shop button { padding: 6px 12px; display: flex; flex-direction: column; align-items: center; gap: 2px; touch-action: manipulation; cursor: pointer; }
+#shop button b { font-size: 13px; }
+#shop button span { opacity: 0.75; font-size: 10px; }
+#shop button:disabled { opacity: 0.4; }
+#shop button:active { transform: scale(0.95); }
+#banner { top: calc(env(safe-area-inset-top) + 70px); }

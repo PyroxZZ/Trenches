@@ -21,9 +21,10 @@
   <button class="tool active" data-tool="trench"><span class="ic">✎</span><span class="lbl">Trench</span></button>
   <button class="tool" data-tool="crawl"><span class="ic">┅</span><span class="lbl">Shallow</span></button>
   <button class="tool" data-tool="wire"><span class="ic">✕</span><span class="lbl">Wire</span></button>
-  <button class="tool" data-tool="dugout"><span class="ic">▣</span><span class="lbl">Dugout</span></button>
-  <button class="tool" data-tool="mg"><span class="ic">⦿</span><span class="lbl">MG post</span></button>
-  <button class="tool" data-tool="ammo"><span class="ic">▤</span><span class="lbl">Ammo</span></button>
+  <button class="tool" data-tool="dugout"><span class="ic">▣</span><span class="lbl">Dugout</span><span class="badge cost">15</span></button>
+  <button class="tool" data-tool="mg"><span class="ic">⦿</span><span class="lbl">MG post</span><span class="badge cost">30</span></button>
+  <button class="tool" data-tool="ammo"><span class="ic">▤</span><span class="lbl">Ammo</span><span class="badge cost">20</span></button>
+  <button class="tool" data-tool="fob"><span class="ic">⚑</span><span class="lbl">Fwd base</span><span class="badge cost">60</span></button>
   <button class="tool" data-tool="erase"><span class="ic">⌫</span><span class="lbl">Erase</span></button>
   <div class="sep"></div>
   <button class="tool cmd" data-tool="order"><span class="ic">➜</span><span class="lbl">Orders</span></button>
@@ -39,6 +40,12 @@
   <button id="btn-reset"><span class="ic">↺</span><span class="lbl">New</span></button>
 </div>
 
+<div id="shop">
+  <div id="supply"><b id="supply-n">0</b><span>supply</span><i id="supply-inc"></i></div>
+  <button class="buy" data-buy="rifle"><b>Rifles</b><span>9 men · 60</span></button>
+  <button class="buy" data-buy="assault"><b>Assault</b><span>8 men · 75</span></button>
+  <button class="buy" data-buy="engineer"><b>Engineers</b><span>6 men · 45</span></button>
+</div>
 <div id="banner" hidden></div>
 <div id="toast" hidden></div>
 <div id="status"></div>
@@ -53,7 +60,8 @@
 <div id="hint">
   <h2>Night falls on the front.</h2>
   <p>You hold the <b>left</b>, the enemy the <b>right</b>. The field is open: all you have is a small <b>supply bunker</b> where your men and reinforcements come in. Each turn has a <b>night</b> and a <b>day</b>.</p>
-  <p><b>At night you give orders.</b> Dig your line: draw trenches, string <b>wire</b>, place <b>dugouts</b>, <b>MG posts</b> and an <b>ammo store</b>. With <b>Orders</b>, draw an arrow from a section: end it in your lines to move, or across no man's land to <b>attack</b>. Pin the enemy down with your MGs before you go over.</p>
+  <p><b>At night you give orders.</b> Everything costs <b>supply</b>, and more comes in each night. Draw trenches and wire, place <b>dugouts</b> and <b>MG posts</b>, and buy new sections at the top: <b>Rifles</b>, <b>Assault</b> troops (deadly up close) or <b>Engineers</b> (fast diggers).</p>
+  <p>You can only build on <b>ground you hold</b> (inside your coloured line). A <b>forward base</b> claims the ground around it, earns extra supply and is where new sections come in. Push your bases forward; take the enemy's by holding them with nobody to stop you. With <b>Orders</b>, draw an arrow from a section to move, or across no man's land to <b>attack</b>.</p>
   <p><b>Press End night</b> and watch both sides' orders play out by day. Take the enemy's supply bunker to win, and don't lose yours.</p>
   <p>Pinch to zoom and move. Tap a soldier to see who he is.</p>
   <button id="hint-ok">To your posts</button>

@@ -1,7 +1,7 @@
 // The computer opponent. At nightfall it looks at the field and issues the same commands a
 // player can (dig, build, order sections), so a human can take its
 // seat later without any change to the game.
-import { CELL, GW, GH, DEPTH, RANGE, NML_START, NML_END, fwdX } from './config.js';
+import { CELL, GW, GH, DEPTH, RANGE, NML_START, NML_END, COST, UNITS, FOB_R, fwdX } from './config.js';
 import { random, rand, pick } from './util.js';
 
 export class AIPlayer {
@@ -31,7 +31,27 @@ export class AIPlayer {
     const myMen = g.soldiers.filter((s) => s.team === team && s.alive && !s.downed).length;
     const theirMen = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed).length;
     const posts = (type) => w.structs.filter((p) => p.team === team && p.type === type);
+    const buy = (kind, keep = 0) => g.supply[team] - keep >= UNITS[kind].cost && cmd({ t: 'buy', kind });
 
+    // --- Men first when the line is thin.
+    const alive = mine.filter((sq) => able(sq).length);
+    if (g.turn >= 2 && (myMen < 14 || alive.length < 2)) buy('rifle');
+
+    // --- Forward bases: one just behind the fire trench, then one pushed out into no man's land
+    // with a shallow trench back to the line, to claim ground and bring the men up closer.
+    const fobs = posts('fob');
+    if (g.turn >= 3 && !fobs.length) {
+      for (const dy of [0, -5, 5, -10, 10]) if (cmd({ t: 'build', kind: 'fob', cx: fx - d * 4, cy: Math.round(GH * 0.5) + dy })) break;
+    } else if (g.turn >= 6 && fobs.length < 2 && fobs.every((p) => p.complete) && g.supply[team] >= COST.fob + 30) {
+      const cy = Math.round(GH * (random() < 0.5 ? 0.35 : 0.65));
+      for (const step of [FOB_R - 3, FOB_R - 6, 8]) {
+        const cx = Math.round(fobs[0].x0 + 1 + d * step);
+        if (cmd({ t: 'build', kind: 'fob', cx, cy })) {
+          cmd({ t: 'dig', pts: [{ x: (fx + d) * CELL, y: cy * CELL }, { x: (cx - d * 2) * CELL, y: cy * CELL }], w: 1, depth: DEPTH.crawl });
+          break;
+        }
+      }
+    }
     // --- Engineering. The field starts empty: first a fire trench across the middle of the front
     // with the men sent up to dig it, then the rest of the line and a communication trench back
     // to the supply bunker, then MG posts and dugouts.
@@ -84,6 +104,14 @@ export class AIPlayer {
       }
     }
 
+    // Spend what's left on men: assault troops for the attacks, engineers once, riflemen otherwise.
+    if (g.turn >= 3) {
+      const kinds = new Set(g.squads.filter((q) => q.team === team && able(q).length).map((q) => q.kind));
+      if (!kinds.has('engineer') && g.turn >= 4) buy('engineer', 40);
+      else if (g.turn >= 4 && !kinds.has('assault')) buy('assault', 30);
+      else buy(random() < 0.4 ? 'assault' : 'rifle', 60);
+    }
+
     // --- Where is the player? Men in no man's land are an attack coming in.
     const enemies = g.soldiers.filter((s) => s.team !== team && s.alive && !s.downed);
     // Their line is wherever their men actually are: the median of the forward half of them.
@@ -112,10 +140,15 @@ export class AIPlayer {
           n += random() * 2;
           if (n < bestN) { bestN = n; bestY = y; }
         }
+        // An enemy forward base within reach is the prize: taking it wins back the ground.
+        let ax = efx + 0.5;
+        const theirFob = w.structs.filter((p) => p.type === 'fob' && p.team !== team && p.complete)
+          .sort((a, b) => Math.abs(a.x0 - fx) - Math.abs(b.x0 - fx))[0];
+        if (theirFob && Math.abs(theirFob.x0 - fx) < 40) { ax = theirFob.x0 + 1.5; bestY = theirFob.y0 + 1.5; }
         ready.sort((a, b) => Math.abs(g.squadCentre(a).y / CELL - bestY) - Math.abs(g.squadCentre(b).y / CELL - bestY));
         // With men to spare, two sections form up and go over side by side; one always holds the line.
         const wave = ready.slice(0, ready.length >= 3 ? 2 : 1);
-        for (const sq of wave) cmd({ t: 'order', squad: sq.id, kind: 'attack', x: (efx + 0.5) * CELL, y: bestY * CELL });
+        for (const sq of wave) cmd({ t: 'order', squad: sq.id, kind: 'attack', x: ax * CELL, y: bestY * CELL });
         const sq = wave[0];
         this.attackSquad = sq.id;
       }
