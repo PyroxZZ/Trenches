@@ -69,6 +69,8 @@ Command tools:
   objective, go over during the last rounds, and the guns stop as the infantry closes in.
 - **Dug in:** posts, dugouts and ammo stores joined to a trench take about a third of the damage,
   and an MG traverses faster. At night, works that aren't joined show "NOT DUG IN".
+- **Saps:** trenches, shallow trenches and wire can be dug right across no man's land, up to the
+  enemy's edge of it, to creep a line forward. Posts, dugouts and guns still go in your own half.
 - **Barbed wire** (Wire tool): draw a belt; men put it up like digging. Anyone crossing it is slowed
   to a crawl, and pathfinding goes round it. Shells cut it, and the owners repair it. Leave gaps.
 - **Observation post** (Observe): one spotter. Within 30 squares of it your mortars reach 40%
@@ -108,7 +110,7 @@ URL parameters for quick testing:
 - `?demo=attack` also orders 1st Section to attack behind a barrage.
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
-- `?map=medium` (140×80) and `?map=large` (240×120) give bigger fields; the default is a small 100×60 test map.
+- The default map is 120×70; `?map=small` (100×60), `?map=medium` (140×80) and `?map=large` (240×120) give other sizes.
 - `?demo=support` is the same with two guns shelling the objective first.
 - `?demo=assault` sets up two manned trench lines with your two sections ordered to attack.
 - `?seed=7` fixes the random seed so a battle replays the same way.

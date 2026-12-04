@@ -112,11 +112,14 @@ export class Game {
   stampLine(team, pts, width, depth) {
     const w = this.world;
     for (const i of gridCells(snapPath(pts, width), width)) {
-      if (this.canBuildAt(team, i % GW)) w.addBlueprint(i, depth, team);
+      if (this.canDigAt(team, i % GW)) w.addBlueprint(i, depth, team);
     }
   }
 
   canBuildAt(team, x) { return team === 0 ? x < GW * BUILD_LIMIT : x >= GW * BUILD_LIMIT; }
+  // Trenches and wire may be pushed right across no man's land (saps toward the enemy), but not
+  // into the enemy's own ground behind it.
+  canDigAt(team, x) { return team === 0 ? x < Math.ceil(GW * NML_END) : x >= Math.floor(GW * NML_START); }
 
   resize() {
     // Use the canvas's real on-screen size. On iPad home-screen apps 100vh and innerHeight can differ,
@@ -191,7 +194,7 @@ export class Game {
         this.stampLine(c.team, c.pts, c.w || (c.r >= 0.9 ? 2 : 1), c.depth);
         return true;
       case 'wire':
-        for (const i of gridCells(snapPath(c.pts, 1), 1)) if (this.canBuildAt(c.team, i % GW)) w.addWire(i, c.team);
+        for (const i of gridCells(snapPath(c.pts, 1), 1)) if (this.canDigAt(c.team, i % GW)) w.addWire(i, c.team);
         return true;
       case 'build': {
         if (!this.canBuildAt(c.team, c.cx) || !STRUCT[c.kind] || c.kind === 'hq') return false;
@@ -1660,7 +1663,7 @@ export class Game {
       ctx.lineWidth = 0.35;
       for (const i of gridCells(nodes, width)) {
         const x = (i % GW) * CELL, y = ((i / GW) | 0) * CELL;
-        if (!this.canBuildAt(this.team, i % GW)) { ctx.fillStyle = 'rgba(255,120,100,0.3)'; ctx.fillRect(x, y, CELL, CELL); ctx.fillStyle = 'rgba(240,232,210,0.28)'; continue; }
+        if (!this.canDigAt(this.team, i % GW)) { ctx.fillStyle = 'rgba(255,120,100,0.3)'; ctx.fillRect(x, y, CELL, CELL); ctx.fillStyle = 'rgba(240,232,210,0.28)'; continue; }
         ctx.fillRect(x, y, CELL, CELL);
         ctx.strokeRect(x + 0.2, y + 0.2, CELL - 0.4, CELL - 0.4);
       }

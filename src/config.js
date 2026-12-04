@@ -1,8 +1,8 @@
 // World scale: one grid cell is roughly 0.7 m. Soldiers are drawn about one cell wide.
 export const CELL = 8;          // world units per grid cell
-// Map size. The small map is the default while testing; ?map=medium or ?map=large for bigger fields.
-const SIZES = { small: [100, 60], medium: [140, 80], large: [240, 120] };
-const MAP = (typeof location !== 'undefined' && SIZES[new URLSearchParams(location.search).get('map')]) || SIZES.small;
+// Map size: 120x70 by default; ?map=small, ?map=medium or ?map=large for other fields.
+const SIZES = { small: [100, 60], normal: [120, 70], medium: [140, 80], large: [240, 120] };
+const MAP = (typeof location !== 'undefined' && SIZES[new URLSearchParams(location.search).get('map')]) || SIZES.normal;
 export const GW = MAP[0]; // grid width in cells (the front runs left to right)
 export const GH = MAP[1]; // grid height in cells
 export const TS = 2;            // terrain texture pixels per world unit
