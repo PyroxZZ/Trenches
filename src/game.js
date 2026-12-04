@@ -19,6 +19,8 @@ import { findPath } from './path.js';
 import { renderDugout, renderBunker, renderPost, renderAmmo, dugoutPoints } from './art.js';
 
 const STEP = 1 / 60;
+const BODY_STAY = 12;  // seconds a body lies before it starts to fade
+const BODY_FADE = 4;
 const SEG_LEN = 3;     // trench piece length, in squares along the line
 const SEG_STARTS = 5;  // on your own ground, every fifth piece of a long line can be started fresh
 const DG = 4; // danger map bucket size in cells
@@ -566,6 +568,7 @@ export class Game {
       if (!men.length || men.every((m) => (sq.order.kind === 'attack' ? m.arrived : m.slotReached))) sq.order = null;
     }
     this.mergeSquads();
+    for (const m of this.soldiers) if (!m.alive) m.gone = true; // carried off in the night
     for (const team of [0, 1]) this.supply[team] += this.income(team);
     if (this.ui) this.ui.toast(`Supplies are in: +${this.income(this.team)}`);
     for (const team of [0, 1]) {
@@ -1444,7 +1447,15 @@ export class Game {
     const m = 20;
     const vis = (s) => s.x > v.x0 - m && s.x < v.x1 + m && s.y > v.y0 - m && s.y < v.y1 + m;
     const sel = (s) => s === this.selected || (this.selected && this.phase === 'plan' && s.squad === this.selected.squad && s.alive);
-    for (const s of this.soldiers) if (!s.alive && vis(s)) drawSoldier(ctx, s, this.time, false);
+    // The dead lie where they fell for a while, then fade away so the field doesn't clutter up.
+    for (const s of this.soldiers) {
+      if (s.alive || s.gone || !vis(s)) continue;
+      const fade = clamp(1 - (this.time - (s.deadAt ?? this.time) - BODY_STAY) / BODY_FADE, 0, 1);
+      if (fade <= 0) { s.gone = true; continue; }
+      ctx.globalAlpha = fade;
+      drawSoldier(ctx, s, this.time, false);
+      ctx.globalAlpha = 1;
+    }
     for (const s of this.soldiers) if (s.alive && s.downed && vis(s)) drawSoldier(ctx, s, this.time, s === this.selected);
     for (const s of this.soldiers) if (s.alive && !s.downed && s.inDugout < 0 && vis(s)) drawSoldier(ctx, s, this.time, sel(s));
 

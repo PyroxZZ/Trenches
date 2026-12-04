@@ -100,6 +100,8 @@ Command tools:
   destroyed, the stored shells go up.
 - **Trenches** are hard to destroy: a shell caves in part of the wall rather than levelling it; the
   men dig it out again.
+- **The dead** lie where they fell for about 12 seconds, then fade away; any left at nightfall are
+  carried off overnight, so the field doesn't clutter up.
 - **Merging:** at the end of each day, a section down to one or two men joins the nearest other
   section, so the section cap doesn't fill up with scraps.
 - **Sergeants:** each section of 9 has an NCO who gives orders, calms his men, and calls cover and

@@ -835,6 +835,7 @@ export class Soldier {
     this.fallT = wasDown ? 1 : 0;
     if (!wasDown) this.fallSpin = rand(-1.4, 1.4);
     this.helmetOff = random() < 0.4;
+    this.deadAt = g.time;
     g.onCasualty(this, true);
   }
 
