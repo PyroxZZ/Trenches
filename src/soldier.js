@@ -525,30 +525,22 @@ export class Soldier {
   }
 
   pickWork(g) {
+    // Each man simply takes the nearest job that nobody else has claimed: trench, post or wire
+    // alike. Only crowding (one man per square, elbow room) and shellfire nudge the choice.
     const w = g.world;
     const cx = this.x / CELL, cy = this.y / CELL;
-    const [ax, ay] = this.anchor(g);
-    const acx = ax / CELL, acy = ay / CELL;
     let best = -1, bs = 1e9;
     for (const i of w.work[this.team]) {
       const cl = w.claim[i];
       if (cl >= 0 && cl !== this.id) continue;
       const x = i % GW, y = (i / GW) | 0;
-      // Prefer work near the squad's position, but go further afield if nobody else is doing it.
-      const da = Math.hypot(x + 0.5 - acx, y + 0.5 - acy);
-      const dm = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
-      let s = dm + da * 0.3 + Math.max(0, da - 24) * 1.5;
-      // Emplacements and dugouts come first, wherever they are: a gun pit is worth more than
-      // another yard of trench. Each square takes one man, so a pit only draws a few away.
-      if (w.structId[i] >= 0) s = dm * 0.6 - 12;
-      const dugNb = (x > 0 && w.depth[i - 1] > 0.15) || (x < GW - 1 && w.depth[i + 1] > 0.15) ||
-        (y > 0 && w.depth[i - GW] > 0.15) || (y < GH - 1 && w.depth[i + GW] > 0.15) || w.depth[i] > 0.15;
-      if (!dugNb) s += 3;
+      let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (s > bs) continue;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const xx = x + dx, yy = y + dy;
         if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
         const c = w.claim[yy * GW + xx];
-        if (c >= 0 && c !== this.id) s += 2.5;
+        if (c >= 0 && c !== this.id) s += 1.2;
       }
       s += g.dangerAtCell(i) * 20;
       if (s < bs) { bs = s; best = i; }

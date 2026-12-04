@@ -49,7 +49,7 @@ Command tools:
 
 ## What's in the prototype
 
-- **Digging:** emplacements and dugouts are dug first, wherever they are. Soldiers claim chalked cells, dig them out with a full shovel animation and
+- **Digging:** each man takes the nearest unclaimed job (trench, post or wire). Soldiers claim chalked cells, dig them out with a full shovel animation and
   throw the dirt forward onto the parapet facing the enemy. They extend existing trench rather than starting
   random holes, and spread out along the line.
 - **Utility AI:** every soldier scores dig, rest, idle, take cover, help the wounded and panic
