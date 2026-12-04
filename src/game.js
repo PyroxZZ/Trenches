@@ -470,7 +470,20 @@ export class Game {
   }
 
   // Test scene: both front trenches already dug and held; the player's two sections attack.
-  runAssault(support) {
+  // Test readout: the sap row from front to front. # full trench, + deep enough to stand in,
+  // . started, _ planned.
+  sapLine() {
+    const w = this.world, y = Math.floor(GH * 0.5);
+    let r = '';
+    for (let x = Math.floor(this.frontX(0)) - 2; x < this.frontX(1); x++) {
+      const i = y * GW + x, d = w.depth[i];
+      r += d >= 0.95 ? '#' : d >= TRENCH_DEPTH ? '+' : d > 0.05 ? '.' : w.target[i] > 0 ? '_' : ' ';
+    }
+    return r;
+  }
+
+  runAssault(mode) {
+    const support = mode === 'support';
     const w = this.world;
     for (const team of [0, 1]) {
       const fx = this.frontX(team), pts = [];
@@ -487,6 +500,15 @@ export class Game {
       });
     }
     const mine = this.squads.filter((q) => q.team === 0);
+    if (mode === 'sap') {
+      // A sap straight out across no man's land towards the enemy line.
+      const y = GH * 0.5 * CELL;
+      this.issue({ t: 'dig', team: 0, pts: [{ x: (this.frontX(0) + 2) * CELL, y }, { x: (this.frontX(1) - 4) * CELL, y }], w: 2, depth: DEPTH.trench });
+      this.ai[1] = null;
+      this.cam.x = GW * 0.5 * CELL; this.cam.y = GH * 0.5 * CELL;
+      this.clampCam();
+      return;
+    }
     mine.forEach((sq) => this.issue({ t: 'order', team: 0, squad: sq.id, kind: 'attack', x: (this.frontX(1) + 0.5) * CELL, y: GH * 0.45 * CELL }));
     if (support) {
       // Two crewed guns behind the line shell the objective as the men form up.
@@ -654,9 +676,11 @@ export class Game {
     if (f.climbT > 0) return 0.9;
     if (d >= 0.7) {
       if (f.exposed || f.posture === 'aim') return 0.28;
-      if (f.digging) return 0.08;
+      if (f.digging) return f.digStand >= 0 ? 0.03 : 0.08;
       return f.stance < 0.45 && !f.path ? 0.1 : 0;
     }
+    // Digging sideways from down in a trench: only the top of a shovel shows.
+    if (f.digging && d >= TRENCH_DEPTH && f.digStand >= 0) return 0.03;
     if (d >= 0.35) {
       if (f.exposed) return 0.45;
       return f.stance > 1.5 ? 0.06 : f.stance > 0.6 ? 0.2 : 0.55;
@@ -1769,7 +1793,7 @@ export class Game {
 
   // ---------------------------------------------------------------- demo / testing
   runDemo(mode) {
-    if (mode === 'assault' || mode === 'support') return this.runAssault(mode === 'support');
+    if (mode === 'assault' || mode === 'support' || mode === 'sap') return this.runAssault(mode);
     // A sample line: a zigzag fire trench, an MG post in it, a mortar behind, both sections sent up.
     const fx = this.frontX(0);
     const pts = [];

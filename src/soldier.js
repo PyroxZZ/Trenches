@@ -65,7 +65,7 @@ export class Soldier {
     this.action = 'idle'; this.sub = null; this.thinkT = rand(0.1, 0.8);
     this.path = null; this.pathI = 0; this.goal = -1; this.moveMode = 'walk';
     this.stance = 0; this.stanceGoal = 0; this.walkPhase = rand(0, 4); this.moveAmt = 0;
-    this.posture = 'stand'; this.digging = false; this.digT = rand(0, 1); this.digCell = -1;
+    this.posture = 'stand'; this.digging = false; this.digT = rand(0, 1); this.digCell = -1; this.digStand = -1;
     this.flinch = 0; this.duckT = 0; this.pendingDuck = 0; this.duckDur = 1;
     this.lookAt = null; this.lookT = 0;
     this.bark = null; this.barkT = 0; this.barkCD = rand(1, 5);
@@ -491,13 +491,22 @@ export class Soldier {
       if (c < 0) { this.action = 'idle'; this.sub = null; this.thinkT = 0; return; }
       w.claim[c] = this.id;
       this.digCell = c;
+      this.digStand = this.standFor(w, c);
       this.goal = -1;
     }
-    if (!this.near(g, this.digCell, 0.6)) { this.goTo(g, this.digCell, this.fear > 0.3 ? 'run' : 'walk'); return; }
+    // Sapping: where trench is already dug alongside, stand down in it and cut sideways into the
+    // next square, staying under cover. Only a fresh start out in the open means digging down
+    // from the surface.
+    if (this.digStand >= 0 && w.depth[this.digStand] < TRENCH_DEPTH) this.digStand = this.standFor(w, this.digCell);
+    const stand = this.digStand >= 0 ? this.digStand : this.digCell;
+    if (!this.near(g, stand, 0.6)) { this.goTo(g, stand, this.fear > 0.3 ? 'run' : 'walk'); return; }
     this.path = null;
 
     const sp = w.spoilCell(this.digCell);
-    if (sp >= 0) {
+    if (this.digStand >= 0) {
+      const [dx, dy] = w.center(this.digCell);
+      this.faceGoal = Math.atan2(dy - this.y, dx - this.x);
+    } else if (sp >= 0) {
       const [sx, sy] = w.center(sp);
       this.faceGoal = Math.atan2(sy - this.y, sx - this.x);
     } else this.faceGoal = fwd(this.team);
@@ -505,7 +514,7 @@ export class Soldier {
     if (this.duckT > 0) return;
     this.digging = true;
     this.posture = 'dig';
-    this.stanceGoal = w.depth[this.digCell] > 0.4 ? 0.25 : 0;
+    this.stanceGoal = this.digStand >= 0 || w.depth[this.digCell] > 0.4 ? 0.25 : 0;
     const rate = 1.25 * (0.8 + 0.35 * this.diligence) * (1 - 0.4 * this.fatigue) * (this.limpT > 0 ? 0.6 : 1);
     const prev = this.digT;
     const t = prev + dt * rate;
@@ -524,6 +533,23 @@ export class Soldier {
     this.digT = t % 1;
   }
 
+  // A dug neighbour square to stand in while digging square i, or -1. Prefers the deepest one,
+  // straight neighbours before diagonals.
+  standFor(w, i) {
+    const x = i % GW, y = (i / GW) | 0;
+    let best = -1, bd = TRENCH_DEPTH;
+    for (const [dx, dy, pen] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [1, 1, 0.15], [1, -1, 0.15], [-1, 1, 0.15], [-1, -1, 0.15]]) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+      const j = yy * GW + xx;
+      const st = w.structAt(j);
+      if (st && st.type !== 'dugout' && st.type !== 'hq' && st.complete) continue; // not in a gun pit
+      const d = w.depth[j] - pen;
+      if (d >= bd) { bd = d; best = j; }
+    }
+    return best;
+  }
+
   pickWork(g) {
     // Each man simply takes the nearest job that nobody else has claimed: trench, post or wire
     // alike. Only crowding (one man per square, elbow room) and shellfire nudge the choice.
@@ -536,6 +562,10 @@ export class Soldier {
       const x = i % GW, y = (i / GW) | 0;
       let s = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
       if (s > bs) continue;
+      // Extend the trench from inside it: squares next to deep trench come before new ground.
+      const covered = (x > 0 && w.depth[i - 1] >= TRENCH_DEPTH) || (x < GW - 1 && w.depth[i + 1] >= TRENCH_DEPTH) ||
+        (y > 0 && w.depth[i - GW] >= TRENCH_DEPTH) || (y < GH - 1 && w.depth[i + GW] >= TRENCH_DEPTH);
+      if (!covered && w.depth[i] < 0.3) s += 8;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const xx = x + dx, yy = y + dy;
         if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;

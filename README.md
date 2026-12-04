@@ -49,7 +49,9 @@ Command tools:
 
 ## What's in the prototype
 
-- **Digging:** each man takes the nearest unclaimed job (trench, post or wire). Soldiers claim chalked cells, dig them out with a full shovel animation and
+- **Digging:** each man takes the nearest unclaimed job (trench, post or wire), preferring squares
+  next to trench already dug: he stands down in the trench and cuts sideways into the next square,
+  almost fully under cover, so a trench grows outward from its dug end like a sap. Soldiers claim chalked cells, dig them out with a full shovel animation and
   throw the dirt forward onto the parapet facing the enemy. They extend existing trench rather than starting
   random holes, and spread out along the line.
 - **Utility AI:** every soldier scores dig, rest, idle, take cover, help the wounded and panic
@@ -111,6 +113,7 @@ URL parameters for quick testing:
 - `?ff=20` ends the first night and plays 20 seconds of the day.
 - `?turns=5` plays five whole turns instantly. Add `&aiboth` to let the AI command your side too.
 - The default map is 120×70; `?map=small` (100×60), `?map=medium` (140×80) and `?map=large` (240×120) give other sizes.
+- `?demo=sap` digs a sap across no man's land between two manned lines.
 - `?demo=support` is the same with two guns shelling the objective first.
 - `?demo=assault` sets up two manned trench lines with your two sections ordered to attack.
 - `?seed=7` fixes the random seed so a battle replays the same way.
